@@ -502,7 +502,7 @@ def guardar_extraccion(con, tweet_id: int, username: str, fecha_post: date, esta
     con.execute("INSERT INTO extracciones VALUES (?, ?, ?, ?, ?, ?)",
                 (tweet_id, VERSION, ingesta.ahora(), quien, estado,
                  json.dumps({"motivos": errores, "marcas": list(marcas)}, ensure_ascii=False)))
-    con.commit()
+    # sin commit aquí: lo hace registrar(), y así las filas y su evento entran juntos o no entran
     ingesta.registrar(con, "extraccion", tweet_id=tweet_id, version=VERSION, estado=estado,
                       motivos=sorted({m["codigo"] for m in errores}), marcas=list(marcas),
                       predicciones=len(validas), digesto=digesto_predicciones(con, tweet_id, VERSION))
@@ -543,6 +543,7 @@ def extraer(con, modelo: Modelo, limite: int = MAX_POSTS) -> dict:
     finally:  # O. el gasto se registra aunque la corrida falle
         if modelo.uso["llamadas"]:
             registrar_gasto(modelo.nombre, modelo.uso, modelo.usd)
+        con.rollback()  # descarta un guardado a medias (Ctrl-C) antes de que registrar() haga commit
         ingesta.registrar(con, "extractor_fin", **{k: v for k, v in resumen.items()},
                           usd=round(modelo.usd, 6))
     return resumen
