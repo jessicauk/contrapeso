@@ -90,6 +90,53 @@ class IngestaTests(unittest.TestCase):
         self.assertEqual(r["nuevos"], {"beto": 1})
         self.assertEqual(ingesta.verificar(self.con), [])
 
+    def test_pide_respuestas_pero_no_retuits(self):
+        for _ in range(2):  # cuenta nueva y corrida siguiente, con since_id
+            ingesta.correr(self.con, self.cliente(), self.cuentas)
+        pedidos = [p["exclude"] for u, p in self.api.llamadas if u.endswith("/tweets")]
+        self.assertEqual(pedidos, ["retweets"] * 4)
+
+    def paginas(self, *paginas):
+        """Respuestas sucesivas de los posts de ana: (posts, next_token)."""
+        antes = len(self.llamadas_de_posts(1))
+        self.api.fallas["/users/1/tweets"] = [Respuesta(200, {
+            "data": [{"id": i, "text": "x", "author_id": "1"} for i in ids],
+            "meta": {"result_count": len(ids), "next_token": token}}) for ids, token in paginas]
+        with redirect_stdout(io.StringIO()) as salida:
+            r = ingesta.correr(self.con, self.cliente(), self.cuentas)
+        self.assertIn("beto", r["nuevos"])  # las demás cuentas siguen
+        return r["nuevos"]["ana"], len(self.llamadas_de_posts(1)) - antes, salida.getvalue()
+
+    def test_las_paginas_vacias_tienen_limite(self):
+        vacias = [([], f"t{i}") for i in range(50)]
+        for _ in range(2):  # cuenta nueva sin posts, y otra vez en la corrida siguiente
+            nuevos, llamadas, salida = self.paginas(*vacias)
+            self.assertEqual((nuevos, llamadas), (0, ingesta.MAX_PAGINAS))
+            self.assertIn("páginas", salida)
+        self.assertEqual(self.paginas(*[([], "igual")] * 50)[1], 2)  # X repite el token: no avanza
+
+    def test_cuenta_nueva_sigue_hasta_el_primer_post(self):
+        self.assertEqual(self.paginas(([], "a"), (["105"], "b"), (["104"], None))[:2], (1, 2))
+        self.assertEqual(self.paginas(([], "a"), (["107"], "b"), (["106"], None))[:2], (2, 3))  # con since_id
+
+    def test_el_aviso_dice_si_los_que_faltan_no_se_volveran_a_pedir(self):
+        self.paginas((["105"], None))
+        self.assertIn("no se volverán a pedir", self.paginas(
+            *[([str(200 - i)], f"t{i}") for i in range(10)])[2])
+        self.assertNotIn("no se volverán a pedir", self.paginas(*[([], f"t{i}") for i in range(10)])[2])
+
+    def test_una_lista_nula_se_anota_y_no_falla(self):
+        self.api.fallas["/users/1/tweets"] = [Respuesta(200, {"data": None, "meta": {"result_count": None}})]
+        self.assertEqual(ingesta.correr(self.con, self.cliente(), self.cuentas)["nuevos"], {"ana": 0, "beto": 1})
+        self.assertEqual(self.con.execute(
+            "SELECT COUNT(*) FROM eventos WHERE tipo = 'llamada_x'").fetchone()[0], 3)
+
+    def test_el_gasto_cuenta_los_posts_aunque_falte_result_count(self):
+        self.api.fallas["/users/1/tweets"] = [Respuesta(200, {"data": [
+            {"id": "105", "text": "x", "author_id": "1"}]})]
+        ingesta.correr(self.con, self.cliente(), {"ana": "trader verificada"})
+        self.assertAlmostEqual(ingesta.gastado_este_mes(self.con), 0.02 + 0.01)
+
     def test_limite_de_tasa_usa_x_rate_limit_reset(self):
         esperas = []
         reset = str(int(time.time()) + 10)

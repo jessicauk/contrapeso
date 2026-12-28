@@ -50,10 +50,14 @@ API = "https://api.x.com/2"
 DB = BASE / "ingesta.db"
 CUENTAS = BASE / "cuentas.yaml"
 MAX_POR_CUENTA = 20           # L. posts máximos por cuenta en cada corrida
+MAX_PAGINAS = 5               # L. páginas por cuenta: con el filtro de retuits pueden llegar vacías
 MAX_ESPERA_LIMITE = 900       # L. segundos que se acepta esperar a que X libere el límite
 MAX_INTENTOS = 3              # I. intentos por llamada ante fallas de red o errores 5xx
 TIMEOUT = 30                  # segundos por petición HTTP
 TOPE_PREDETERMINADO = 5.00
+# Las respuestas sí se traen: hay autores que continúan su análisis respondiéndose a sí mismos, y
+# X no documenta si "replies" quitaría también esas. Lo que no se trae ahora no se vuelve a pedir.
+EXCLUIR = "retweets"
 CAMPOS_TWEET = ("created_at,author_id,conversation_id,lang,public_metrics,referenced_tweets,entities,"
                 "note_tweet")  # note_tweet: texto completo de los posts largos
 GENESIS = "0" * 64
@@ -589,21 +593,25 @@ class ClienteX:
         return ids, errores
 
     def posts(self, user_id: str, since_id: int | None, limite: int) -> list[dict]:
-        """Hasta `limite` posts. Sin since_id (cuenta nueva) solo una página: lo más reciente."""
+        """Hasta `limite` posts en MAX_PAGINAS. Sin since_id (cuenta nueva) basta la primera página con posts."""
         traidos, token = [], None
-        while len(traidos) < limite:
+        for _ in range(MAX_PAGINAS):
             pedir = max(5, min(100, limite - len(traidos)))  # X exige max_results entre 5 y 100
-            params = {"max_results": pedir, "tweet.fields": CAMPOS_TWEET, "exclude": "retweets"}
+            params = {"max_results": pedir, "tweet.fields": CAMPOS_TWEET, "exclude": EXCLUIR}
             if since_id:
                 params["since_id"] = since_id
             if token:
                 params["pagination_token"] = token
             cuerpo = self._get(f"/users/{user_id}/tweets", params, pedir * self.precio_post,
-                               lambda c: c.get("meta", {}).get("result_count", 0) * self.precio_post)
-            traidos += cuerpo.get("data", [])
-            token = cuerpo.get("meta", {}).get("next_token")
-            if not token or not since_id:
+                               lambda c: self.precio_post * max(c.get("meta", {}).get("result_count") or 0,
+                                                              len(c.get("data") or [])))
+            traidos += cuerpo.get("data") or []
+            anterior, token = token, cuerpo.get("meta", {}).get("next_token")
+            if not token or token == anterior or len(traidos) >= limite or (traidos and not since_id):
                 break
+        else:
+            print(f"  Se detiene tras {MAX_PAGINAS} páginas; pueden quedar posts más antiguos sin traer"
+                  + (" y no se volverán a pedir." if traidos else "."))
         return traidos[:limite]
 
 

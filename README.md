@@ -120,7 +120,8 @@ python ingesta.py --anclar         # sella el último hash con OpenTimestamps
 encadenado por SHA-256. Como la cadena por sí sola no detecta que se
 reescriba completa, `--anclar` guarda el último hash en `anclas/` y, con
 `opentimestamps-client`, lo sella en Bitcoin. Una cuenta nueva solo trae sus
-posts más recientes, nunca el historial completo.
+posts más recientes, nunca el historial completo. No se piden retuits.
+Las respuestas sí, porque hay autores que continúan su análisis en ellas.
 
 `--verificar`, en los tres scripts, también avisa de filas sin su evento en
 la bitácora, por una interrupción o porque se insertaron a mano. La cadena no
