@@ -17,7 +17,8 @@ Qué hace:
        en código). Si es el modelo quien lo sospecha, solo queda marcado para revisión
        (--marcados): un modelo pequeño da falsos positivos y aislaría predicciones reales.
     4. Escribe los posts de las cuentas activas en fuentes/x-<cuenta>-<fecha>.md para el
-       investigador de contrapeso_m1.py. Los archivos x-*.md los genera este script: no los edites.
+       investigador de contrapeso_m1.py, sin los que intentan dar instrucciones a una IA.
+       Los archivos x-*.md los genera este script: no los edites.
 
 ASILO en CÓDIGO:
     A. AISLAMIENTO      -> el modelo solo ve el texto del post, la fecha y el autor, delimitados como dato
@@ -31,6 +32,7 @@ import argparse
 import hashlib
 import html
 import json
+import math
 import os
 import re
 import sqlite3
@@ -44,11 +46,12 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 import ingesta
 from ficha import TIPOS_PREDICCION
 from llm import settings, provider
+from texto import delimitar, quitar_invisibles
 
 BASE = Path(__file__).parent
 FUENTES = BASE / "fuentes"
 GASTOS = BASE / "gastos.jsonl"
-VERSION = 3                     # súbela si cambias el prompt o las reglas: re-extrae todo
+VERSION = 5                     # súbela si cambias el prompt o las reglas: re-extrae todo
 MAX_POSTS = 50                  # L. posts por corrida
 MAX_TOKENS = 600                # L. tope de salida por llamada
 MAX_REINTENTOS = 1              # I. segundo intento con los errores de validación
@@ -206,9 +209,10 @@ def verificar(con: sqlite3.Connection) -> list[str]:
 # ---------------- Validación determinista después del LLM ----------------
 def normalizar(texto: str) -> str:
     """Quita diferencias que no cambian el significado: entidades HTML, formas Unicode
-    equivalentes, comillas tipográficas, espacios y mayúsculas."""
-    t = unicodedata.normalize("NFKC", html.unescape(texto))
-    t = t.translate(str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'"}))
+    equivalentes, caracteres invisibles, comillas tipográficas, espacios y mayúsculas.
+    '‹' equivale a '<': delimitar() los cambia, y el modelo cita el post como lo vio."""
+    t = unicodedata.normalize("NFKC", quitar_invisibles(html.unescape(texto)))
+    t = t.translate(str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'", "\u2039": "<"}))
     return " ".join(t.split()).casefold()
 
 
@@ -326,8 +330,9 @@ def tarifas() -> tuple[float, float]:
         try:
             v = float(os.getenv(var, ""))
         except ValueError:
-            raise ValueError(f"Falta {var} en .env.") from None
-        if v < 0:
+            raise ValueError(f"Falta {var} en .env: sin precio no se puede vigilar el techo "
+                             "de costo.") from None
+        if not math.isfinite(v) or v < 0:  # con nan la comparación contra el techo nunca se cumple
             raise ValueError(f"{var} debe ser un número mayor o igual a 0.")
         valores.append(v)
     return valores[0], valores[1]
@@ -379,7 +384,12 @@ class Modelo:
         if self.gastado_inicio + self.usd + peor > MAX_COSTO_MES_USD:
             raise TopeAlcanzado(f"gastado ${self.gastado_inicio + self.usd:.4f} + peor caso "
                                 f"${peor:.4f} superaría el techo de ${MAX_COSTO_MES_USD:.2f}")
-        texto, ent, sal = self.llamar(mensajes)
+        try:
+            texto, ent, sal = self.llamar(mensajes)
+        except Exception:
+            self.uso["llamadas"] += 1
+            self.usd += peor  # el proveedor pudo haberla cobrado: cuenta contra el techo
+            raise
         # si el proveedor no reporta tokens, se cobra el peor caso
         ent = ent if ent is not None else int(chars / CHARS_POR_TOKEN)
         sal = sal if sal is not None else MAX_TOKENS
@@ -399,7 +409,7 @@ def extraer_post(con, modelo: Modelo, tweet_id: int, username: str, creado: str,
                                   [motivo("INSTRUCCIONES_A_IA", "detectado por reglas, sin llamar al modelo")],
                                   "reglas")
     mensajes = [("system", INSTRUCCIONES),
-                ("user", f"Autor: @{username}\nFecha del post: {fecha_post}\n<post>{texto}</post>")]
+                ("user", f"Autor: @{username}\nFecha del post: {fecha_post}\n{delimitar('post', texto)}")]
     validas, errores, marcas = [], [], []
     for intento in range(1 + MAX_REINTENTOS):
         respuesta = modelo(mensajes)
@@ -472,13 +482,20 @@ def extraer(con, modelo: Modelo, limite: int = MAX_POSTS) -> dict:
 
 # ---------------- Fuentes para el investigador ----------------
 def escribir_fuentes(con: sqlite3.Connection, carpeta: Path = FUENTES) -> int:
-    """Un archivo por cuenta activa y día. Se regenera desde la base; borra los de cuentas retiradas."""
+    """Un archivo por cuenta activa y día. Se regenera desde la base; borra los de cuentas retiradas.
+
+    Los posts que intentan dar instrucciones a una IA se omiten: el investigador y el auditor
+    leen estos archivos. Se revisa aquí, no en `extracciones`, para cubrir también los pendientes."""
     carpeta.mkdir(exist_ok=True)
     activas = dict(con.execute("SELECT username, razon FROM cuentas WHERE activa = 1"))
     archivos: dict[str, list] = {}
+    omitidos = 0
     for tid, username, creado, crudo in con.execute(
             "SELECT id, username, creado, crudo FROM tweets_crudos ORDER BY id"):
         if username in activas:
+            if intenta_instruir(texto_post(crudo)):
+                omitidos += 1
+                continue
             dia = (creado or "")[:10] or "sin-fecha"
             archivos.setdefault(f"x-{username}-{dia}.md", []).append((tid, username, creado, crudo))
     for nombre, posts in archivos.items():
@@ -496,6 +513,8 @@ def escribir_fuentes(con: sqlite3.Connection, carpeta: Path = FUENTES) -> int:
     for ruta in carpeta.glob("x-*.md"):  # solo los generados por este script
         if ruta.name not in archivos:
             ruta.unlink()
+    if omitidos:
+        print(f"Posts con instrucciones a una IA, fuera de las fuentes: {omitidos}")
     return len(archivos)
 
 
@@ -551,8 +570,7 @@ def main(argv=None) -> int:
             try:
                 modelo = Modelo()
             except ValueError as e:
-                print(f"{e} Sin precio no se puede vigilar el techo de costo, así que no se ejecuta.",
-                      file=sys.stderr)
+                print(f"{e} No se ejecuta.", file=sys.stderr)
                 return 2
             r = extraer(con, modelo)
             print(f"\nPredicciones: {r['prediccion']} · sin predicción: {r['sin_prediccion']} · "

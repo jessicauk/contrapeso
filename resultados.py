@@ -222,14 +222,15 @@ def resolver_vencidas(con: sqlite3.Connection, precios: Precios) -> dict:
 
 
 def historial(con: sqlite3.Connection) -> list[dict]:
-    """Aciertos por cuenta. Las triviales (ya cumplidas al publicar) no cuentan."""
+    """Aciertos por cuenta. Las triviales (ya cumplidas al publicar) no cuentan.
+    Solo la versión vigente del extractor: una re-extracción no debe contar dos veces lo mismo."""
     filas = con.execute(
         "SELECT p.username, COUNT(*), SUM(r.trivial), "
         "SUM(CASE WHEN r.trivial = 0 THEN r.acierto_cierre END), "
         "SUM(CASE WHEN r.trivial = 0 AND r.acierto_toco IS NOT NULL THEN 1 END), "
         "SUM(CASE WHEN r.trivial = 0 THEN r.acierto_toco END) "
         "FROM resultados r JOIN predicciones p ON p.id = r.prediccion_id "
-        "GROUP BY p.username ORDER BY p.username").fetchall()
+        "WHERE p.version = ? GROUP BY p.username ORDER BY p.username", (extractor.VERSION,)).fetchall()
     return [{"username": u, "resueltas": n, "triviales": t or 0, "evaluadas": n - (t or 0),
              "aciertos_cierre": c or 0, "con_toco": nt or 0, "aciertos_toco": at or 0}
             for u, n, t, c, nt, at in filas]

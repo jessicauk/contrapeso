@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 
 import requests
@@ -140,6 +141,15 @@ class IngestaTests(unittest.TestCase):
         self.assertIsNotNone(r["tope"])
         self.assertFalse(any("/tweets" in u for u, _ in self.api.llamadas))
         self.assertLessEqual(ingesta.gastado_este_mes(self.con), 0.10)
+
+    def test_precio_o_tope_no_finito_no_corre(self):
+        for invalido in ("nan", "inf", "-1"):
+            with patch.dict(os.environ, {"X_PRECIO_POST_USD": invalido, "X_PRECIO_USUARIO_USD": "0.01",
+                                         "CONTRAPESO_TOPE_USD": invalido}):
+                with self.assertRaises(ingesta.ConfigInvalida, msg=invalido):
+                    ingesta.leer_precios()
+                with self.assertRaises(ingesta.ConfigInvalida, msg=invalido):
+                    ingesta.leer_tope()
 
     def test_cuenta_nueva_solo_trae_lo_reciente(self):
         self.api.posts["1"] = [{"id": str(i), "text": "x"} for i in range(500, 400, -1)]

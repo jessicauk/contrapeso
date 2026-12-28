@@ -1,8 +1,25 @@
 """Selección de proveedor para LangChain/LangGraph y CrewAI."""
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
+
+
+LOCALES = ('localhost', '127.0.0.1', '::1')  # L. únicos destinos que pueden ir sin cifrar
+
+
+def url_segura(var, predeterminada):
+    """URL del proveedor: https, o http solo hacia este equipo. Por ella viajan tu clave y tus tesis."""
+    url = os.getenv(var, predeterminada).strip()
+    try:
+        partes = urlsplit(url)
+        host = partes.hostname
+    except ValueError:
+        host = None
+    if not host or not (partes.scheme == 'https' or (partes.scheme == 'http' and host in LOCALES)):
+        raise ValueError(f'{var} debe usar https:// (http:// solo se admite hacia localhost).')
+    return url
 
 
 def provider(agent=None):
@@ -19,7 +36,7 @@ def settings(agent=None):
     model = os.getenv(prefix + 'MODELO') if agent else None
     if prov == 'ollama':
         return dict(model=model or os.getenv('OLLAMA_MODEL', 'llama3.2:3b'),
-                    base_url=os.getenv('OLLAMA_BASE_URL', 'http://localhost:11434/v1'),
+                    base_url=url_segura('OLLAMA_BASE_URL', 'http://localhost:11434/v1'),
                     api_key='ollama')
     if prov == 'kimi':
         key = os.getenv('MOONSHOT_API_KEY', '').strip()
@@ -32,7 +49,7 @@ def settings(agent=None):
         if thinking not in ('disabled', 'enabled'):
             raise ValueError(f'{var} debe ser disabled o enabled.')
         return dict(model=model or os.getenv('KIMI_MODEL', 'kimi-k3'),
-                    base_url=os.getenv('KIMI_BASE_URL', 'https://api.moonshot.ai/v1'),
+                    base_url=url_segura('KIMI_BASE_URL', 'https://api.moonshot.ai/v1'),
                     api_key=key, extra_body={'thinking': {'type': thinking}})
     raise ValueError('LLM_PROVIDER debe ser ollama o kimi.')
 

@@ -126,6 +126,17 @@ class ResultadosTests(unittest.TestCase):
         self.con.execute("UPDATE resultados SET acierto_cierre = 0")
         self.assertTrue(any("alterado" in e for e in resultados.verificar(self.con)))
 
+    def test_historial_solo_cuenta_la_version_vigente(self):
+        self.prediccion("ETH", "precio_mayor", 120)
+        velas = {"ETH": serie((105, 95, 100), (110, 98, 105), (125, 104, 118), (130, 115, 125))}
+        self.resolver(velas)
+        self.assertEqual(resultados.historial(self.con)[0]["resueltas"], 1)
+        with patch.object(resultados.extractor, "VERSION", resultados.extractor.VERSION + 1):
+            self.assertEqual(resultados.historial(self.con), [])
+            self.prediccion("ETH", "precio_mayor", 120)  # la misma, extraída de nuevo
+            self.resolver(velas)
+            self.assertEqual(resultados.historial(self.con)[0]["resueltas"], 1)
+
     def test_historial_no_cuenta_triviales(self):
         alto = serie(*[(5000, 4500, 4800)] * 4)
         self.prediccion("ETH", "precio_mayor", 4000)   # trivial

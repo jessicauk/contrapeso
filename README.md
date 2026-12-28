@@ -27,6 +27,7 @@ cuentas.yaml ─► ingesta.py ─► ingesta.db ─► extractor.py ─► fuen
 | `extractor.py` | Extrae predicciones verificables de los posts | LLM |
 | `resultados.py` | Resuelve predicciones vencidas con precios de Binance | Gratis |
 | `llm.py` | Configuración compartida del modelo (Ollama o Kimi) | — |
+| `texto.py` | Delimita el texto ajeno antes de mostrarlo a un modelo | — |
 
 ## Documentación
 
@@ -130,11 +131,14 @@ python extractor.py --verificar  # integridad de la cadena y de las predicciones
 Cada predicción se valida en código: la cita debe ser literal, el activo
 debe aparecer en el post, y los stops y entradas no cuentan como
 predicciones (`NIVEL_OPERATIVO`). Las que fallan se rechazan con un código
-de motivo. Los posts que intentan dar órdenes a una IA se aíslan antes de
-llegar al modelo.
+de motivo. Los posts con frases conocidas para dar órdenes a una IA se aíslan
+antes de llegar al modelo y tampoco se escriben en `fuentes/`. Es un filtro
+parcial: solo reconoce frases en español e inglés, y no detecta letras
+imitadas con otros alfabetos.
 
 Si cambias el prompt o las reglas, sube `VERSION` en `extractor.py` para
-volver a extraer todo.
+volver a extraer todo. El historial de aciertos solo cuenta la versión
+vigente, así que queda incompleto hasta terminar la re-extracción.
 
 ### 6. Resolver resultados
 

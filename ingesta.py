@@ -28,6 +28,7 @@ Variables (.env o exportadas):
 import argparse
 import hashlib
 import json
+import math
 import os
 import shutil
 import sqlite3
@@ -281,8 +282,8 @@ def leer_precios() -> tuple[float, float]:
             v = float(crudo)
         except ValueError:
             raise ConfigInvalida(f"Define {var} con el precio vigente en la consola de X.")
-        if v < 0:
-            raise ConfigInvalida(f"{var} debe ser mayor o igual a 0.")
+        if not math.isfinite(v) or v < 0:  # con nan el tope nunca se cumpliría
+            raise ConfigInvalida(f"{var} debe ser un número mayor o igual a 0.")
         valores.append(v)
     return valores[0], valores[1]
 
@@ -292,8 +293,8 @@ def leer_tope() -> float:
         tope = float(os.getenv("CONTRAPESO_TOPE_USD") or TOPE_PREDETERMINADO)
     except ValueError:
         raise ConfigInvalida("CONTRAPESO_TOPE_USD debe ser un número.")
-    if tope < 0:
-        raise ConfigInvalida("CONTRAPESO_TOPE_USD debe ser mayor o igual a 0.")
+    if not math.isfinite(tope) or tope < 0:
+        raise ConfigInvalida("CONTRAPESO_TOPE_USD debe ser un número mayor o igual a 0.")
     return tope
 
 
