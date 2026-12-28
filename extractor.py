@@ -369,13 +369,15 @@ def leer_salida(texto: str) -> SalidaLLM:
 
 
 # ---------------- L. COSTO ----------------
-def tarifas() -> tuple[float, float]:
+def tarifas(agente: str | None = "EXTRACTOR") -> tuple[float, float]:
     """USD por millón de tokens (entrada, salida). Sin precio válido, no se corre."""
-    if provider("EXTRACTOR") == "ollama":
+    if provider(agente) == "ollama":
         return 0.0, 0.0
+    if not agente:
+        raise ValueError("Indica con --agente de quién son los precios: el proveedor es de pago.")
     valores = []
     for tipo in ("ENTRADA", "SALIDA"):
-        var = f"EXTRACTOR_PRECIO_{tipo}_USD_M"
+        var = f"{agente}_PRECIO_{tipo}_USD_M"
         try:
             v = float(os.getenv(var, ""))
         except ValueError:
@@ -395,34 +397,36 @@ def gastado_este_mes() -> float:
                if l.strip() and json.loads(l)["fecha"].startswith(mes))
 
 
-def registrar_gasto(modelo: str, uso: dict, usd: float) -> None:
+def registrar_gasto(modelo: str, uso: dict, usd: float, ficha: str = "extractor",
+                    agente: str = "extractor") -> None:
     """Mismo formato que contrapeso_m1.py para que el techo mensual sea uno solo."""
     with GASTOS.open("a") as f:
-        f.write(json.dumps({"fecha": datetime.now().isoformat(timespec="seconds"), "ficha": "extractor",
-                            "agentes": [{"agente": "extractor", "modelo": modelo, **uso,
+        f.write(json.dumps({"fecha": datetime.now().isoformat(timespec="seconds"), "ficha": ficha,
+                            "agentes": [{"agente": agente, "modelo": modelo, **uso,
                                          "usd": round(usd, 6)}], "usd": round(usd, 6)}) + "\n")
 
 
 class Modelo:
     """Una llamada al LLM con el tope revisado antes, y el uso acumulado para gastos.jsonl."""
 
-    def __init__(self, llamar=None):
-        self.precio_ent, self.precio_sal = tarifas()
-        config = settings("EXTRACTOR")
+    def __init__(self, llamar=None, agente: str | None = "EXTRACTOR", formato_json: bool = True):
+        self.precio_ent, self.precio_sal = tarifas(agente)
+        config = settings(agente)
         self.nombre = config["model"]
-        self.max_tokens, espera = limites_llamada("EXTRACTOR", MAX_TOKENS, MAX_ESPERA)
-        self.llamar = llamar or self._cliente(config, self.max_tokens, espera)
+        self.max_tokens, espera = limites_llamada(agente, MAX_TOKENS, MAX_ESPERA)
+        self.llamar = llamar or self._cliente(config, self.max_tokens, espera, agente, formato_json)
         self.gastado_inicio = gastado_este_mes()
         self.uso = {"tokens_entrada": 0, "tokens_salida": 0, "llamadas": 0}
         self.usd = 0.0
 
     @staticmethod
-    def _cliente(config, max_tokens, espera):
+    def _cliente(config, max_tokens, espera, agente="EXTRACTOR", formato_json=True):
         from langchain_openai import ChatOpenAI
-        if provider("EXTRACTOR") == "ollama":
+        if provider(agente) == "ollama":
             config = dict(config, temperature=0)  # Kimi la tiene fija y rechaza otro valor
-        chat = ChatOpenAI(**config, max_tokens=max_tokens, timeout=espera, max_retries=0,
-                          model_kwargs={"response_format": {"type": "json_object"}})
+        if formato_json:
+            config = dict(config, model_kwargs={"response_format": {"type": "json_object"}})
+        chat = ChatOpenAI(**config, max_tokens=max_tokens, timeout=espera, max_retries=0)
 
         def llamar(mensajes):
             r = chat.invoke(mensajes)
@@ -438,7 +442,7 @@ class Modelo:
                                 f"${peor:.4f} superaría el techo de ${MAX_COSTO_MES_USD:.2f}")
         try:
             texto, ent, sal = self.llamar(mensajes)
-        except Exception as e:
+        except BaseException as e:  # también Ctrl-C: la petición ya salió
             if not sin_cobro(e):
                 self.uso["llamadas"] += 1
                 self.usd += peor  # el proveedor pudo haberla cobrado: cuenta contra el techo

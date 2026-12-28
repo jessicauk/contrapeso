@@ -1,11 +1,21 @@
-"""Selección de proveedor para LangChain/LangGraph y CrewAI."""
+"""
+Selección de proveedor para LangChain/LangGraph y CrewAI.
+
+Uso:
+    python llm.py "Hola"                      # prueba la conexión con el proveedor global
+    python llm.py --agente DIRECTOR "Hola"    # con el modelo y los precios de ese agente
+"""
+import argparse
 import os
+import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
 
+MAX_TOKENS = 1200          # L. tope de salida si quien llama no fija otro
+MAX_ESPERA = 180           # L. segundos por llamada si quien llama no fija otros
 MAX_TOKENS_RAZONA = 16000  # L. tope de salida si el modelo razona: el razonamiento cuenta dentro
 MAX_ESPERA_RAZONA = 600    # L. segundos por llamada si razona; un timeout también se cobra
 ESFUERZOS = ('low', 'high', 'max')  # los que admite kimi-k3
@@ -114,19 +124,47 @@ def limites_llamada(agent, max_tokens, espera):
 
 
 def langchain_llm():
+    """LLM para LangChain, con tope de salida. No revisa el techo mensual: eso lo hace quien llama."""
     from langchain_openai import ChatOpenAI
-    return ChatOpenAI(**settings(), timeout=180, max_retries=0)
+    max_tokens, espera = limites_llamada(None, MAX_TOKENS, MAX_ESPERA)
+    return ChatOpenAI(**settings(), max_tokens=max_tokens, timeout=espera, max_retries=0)
 
 
-def crewai_llm(agent=None, max_tokens=None, timeout=180):
-    """LLM para CrewAI. max_tokens y timeout son límites duros por llamada (OWASP LLM10)."""
+def crewai_llm(agent=None, max_tokens=None, timeout=None):
+    """LLM para CrewAI. max_tokens y timeout son límites duros por llamada (OWASP LLM10).
+    No revisa el techo mensual: eso lo hace quien llama."""
     from crewai import LLM
+    tope, espera = limites_llamada(agent, MAX_TOKENS, MAX_ESPERA)
     config = settings(agent)
     config['model'] = 'openai/' + config['model']
-    return LLM(**config, max_tokens=max_tokens, timeout=timeout, max_retries=0)
+    return LLM(**config, max_tokens=max_tokens or tope, timeout=timeout or espera, max_retries=0)
+
+
+def probar(prompt, agente=None, llamar=None):
+    """Una llamada de prueba, con el techo mensual y el registro de gasto del extractor."""
+    import extractor  # aquí y no arriba: extractor importa este módulo
+    modelo = extractor.Modelo(llamar, agente, formato_json=False)
+    try:
+        return modelo([('user', prompt)])
+    finally:
+        if modelo.uso['llamadas']:
+            extractor.registrar_gasto(modelo.nombre, modelo.uso, modelo.usd, 'prueba',
+                                      (agente or 'global').lower())
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description='Prueba la conexión con el modelo.')
+    ap.add_argument('--agente', type=str.upper, choices=('DIRECTOR', 'INVESTIGADOR', 'AUDITOR', 'EXTRACTOR'),
+                    help='usa su modelo y sus precios (obligatorio con un proveedor de pago)')
+    ap.add_argument('mensaje', nargs='*', help='lo que se le envía al modelo')
+    args = ap.parse_args(argv)
+    try:
+        print(probar(' '.join(args.mensaje) or 'Responde brevemente en español: ¿estás listo?', args.agente))
+    except Exception as e:
+        print(f'No se completó la prueba: {e}', file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == '__main__':
-    import sys
-    prompt = ' '.join(sys.argv[1:]) or 'Responde brevemente en español: ¿estás listo?'
-    print(langchain_llm().invoke(prompt).content)
+    sys.exit(main())

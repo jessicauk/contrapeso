@@ -77,7 +77,8 @@ from llm import langchain_llm   # LangChain / LangGraph
 from llm import crewai_llm      # CrewAI: Agent(..., llm=crewai_llm())
 ```
 
-Ambas usan la misma configuración. Las herramientas y la salida
+Ambas usan la misma configuración y limitan la salida por llamada, pero no
+revisan el techo mensual ni registran el gasto. Las herramientas y la salida
 estructurada dependen del modelo; pruébalas en cada flujo.
 Documentación: [Ollama](https://docs.ollama.com/api/openai-compatibility),
 [Kimi API](https://platform.kimi.ai/docs/overview).

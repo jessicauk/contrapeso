@@ -60,6 +60,10 @@ Prueba la conexión:
 python llm.py "Hola, responde en español"
 ```
 
+Con Kimi, indica el agente cuyo modelo y precios quieres usar; la llamada
+cuenta contra el techo mensual:
+`python llm.py --agente EXTRACTOR "Hola"`.
+
 ## Uso
 
 ### 1. Registrar una decisión

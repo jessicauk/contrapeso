@@ -206,6 +206,66 @@ class SinRedTests(unittest.TestCase):
         self.assertFalse(Telemetry().ready)  # se decide al crear el objeto, no en cada llamada
 
 
+class ComandoDePruebaTests(unittest.TestCase):
+    """python llm.py "...": pasa por el mismo techo y registro que el extractor."""
+
+    def setUp(self):
+        carpeta = tempfile.TemporaryDirectory()
+        self.addCleanup(carpeta.cleanup)
+        self.gastos = Path(carpeta.name) / 'gastos.jsonl'
+        self.kimi = dict(LLM_PROVIDER='kimi', MOONSHOT_API_KEY='k', DIRECTOR_PRECIO_ENTRADA_USD_M='0',
+                         DIRECTOR_PRECIO_SALIDA_USD_M='100')
+        for p in (patch.dict(os.environ, {}, clear=True), patch('llm.load_dotenv'),
+                  patch.object(extractor, 'GASTOS', self.gastos)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.llamadas = []
+
+    def llamar(self, mensajes):
+        self.llamadas.append(mensajes)
+        return 'lista', 10, 50
+
+    def test_registra_el_gasto_de_ese_agente(self):
+        os.environ.update(self.kimi)
+        self.assertEqual(llm.probar('hola', 'DIRECTOR', self.llamar), 'lista')
+        linea = json.loads(self.gastos.read_text())
+        self.assertEqual((linea['ficha'], linea['agentes'][0]['agente']), ('prueba', 'director'))
+        self.assertAlmostEqual(linea['usd'], 0.005)
+
+    def test_no_llama_si_superaria_el_techo(self):
+        os.environ.update(self.kimi, DIRECTOR_PRECIO_SALIDA_USD_M='1000')  # 16000 tokens = 16 USD
+        with self.assertRaises(extractor.TopeAlcanzado):
+            llm.probar('hola', 'DIRECTOR', self.llamar)
+        self.assertEqual(self.llamadas, [])
+
+    def test_sin_agente_o_sin_precio_no_llama_a_un_servicio_de_pago(self):
+        os.environ.update(self.kimi)
+        for agente, mensaje in ((None, '--agente'), ('AUDITOR', 'AUDITOR_PRECIO_ENTRADA')):
+            with self.assertRaisesRegex(ValueError, mensaje):
+                llm.probar('hola', agente, self.llamar)
+        self.assertEqual(self.llamadas, [])
+
+    def test_un_fallo_o_una_interrupcion_cuentan_con_el_peor_caso(self):
+        os.environ.update(self.kimi)
+        for i, error in enumerate((RuntimeError('timeout'), KeyboardInterrupt()), 1):
+            def fallar(_, error=error):
+                raise error
+            with self.assertRaises(type(error)):
+                llm.probar('hola', 'DIRECTOR', fallar)
+            self.assertAlmostEqual(extractor.gastado_este_mes(), 1.6 * i)
+
+    def test_con_ollama_no_hace_falta_agente(self):
+        self.assertEqual(llm.probar('hola', None, self.llamar), 'lista')
+        self.assertEqual(extractor.gastado_este_mes(), 0)
+
+    def test_los_clientes_sueltos_siempre_llevan_tope(self):
+        for cliente in (llm.langchain_llm(), llm.crewai_llm()):
+            self.assertEqual(cliente.max_tokens, llm.MAX_TOKENS)
+        os.environ.update(self.kimi)
+        for cliente in (llm.langchain_llm(), llm.crewai_llm()):
+            self.assertEqual(cliente.max_tokens, llm.MAX_TOKENS_RAZONA)
+
+
 class LLMFalso:
     """Cuenta tokens como los LLM de CrewAI."""
 
