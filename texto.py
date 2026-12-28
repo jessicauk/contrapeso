@@ -18,10 +18,11 @@ OTROS_INVISIBLES = re.compile(
     "\U000E0000-\U000E0FFF]")
 
 
-def quitar_invisibles(texto: str) -> str:
+def quitar_invisibles(texto: str, reemplazo: str = "") -> str:
     """Quita los caracteres que no se ven, como el espacio de ancho cero: parten una palabra o una
-    etiqueta y así esquivan las reglas."""
-    return "".join(c for c in OTROS_INVISIBLES.sub("", texto) if unicodedata.category(c) != "Cf")
+    etiqueta y así esquivan las reglas. Con `reemplazo` se cambian en vez de quitarse."""
+    return "".join(reemplazo if unicodedata.category(c) == "Cf" else c
+                   for c in OTROS_INVISIBLES.sub(reemplazo, texto))
 
 
 def delimitar(etiqueta: str, texto: str) -> str:

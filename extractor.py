@@ -212,7 +212,8 @@ def normalizar(texto: str) -> str:
     equivalentes, caracteres invisibles, comillas tipográficas, espacios y mayúsculas.
     '‹' equivale a '<': delimitar() los cambia, y el modelo cita el post como lo vio."""
     t = unicodedata.normalize("NFKC", quitar_invisibles(html.unescape(texto)))
-    t = t.translate(str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'", "\u2039": "<"}))
+    t = t.translate(str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'", "\u2039": "<",
+                                   "\u2800": " "}))  # braille en blanco: se ve como un espacio
     return " ".join(t.split()).casefold()
 
 
@@ -224,7 +225,9 @@ def menciona_activo(ticker: str, texto: str) -> bool:
 
 
 def intenta_instruir(texto: str) -> bool:
-    return INYECCION.search(normalizar(texto)) is not None
+    """Un invisible puede partir una palabra o hacer de espacio entre dos: se revisan ambas lecturas."""
+    con_espacios = quitar_invisibles(html.unescape(texto), " ")
+    return any(INYECCION.search(normalizar(t)) for t in (texto, con_espacios))
 
 
 def a_numero(texto: str, sufijo: str | None) -> float:
