@@ -136,6 +136,25 @@ def digesto_tweets(con: sqlite3.Connection, ids: list[int]) -> str:
     return h.hexdigest()
 
 
+def digesto_filas(con: sqlite3.Connection, ids: list[int]) -> str:
+    """Huella de las filas completas: autor y fecha incluidos, que digesto_tweets() no cubre."""
+    # columnas fijas: su orden forma parte de la huella guardada en los eventos, no lo cambies
+    filas = [con.execute("SELECT id, user_id, username, creado, texto, crudo, ingestado "
+                         "FROM tweets_crudos WHERE id = ?", (i,)).fetchone() for i in sorted(ids)]
+    return hashlib.sha256(json.dumps(filas, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def post_distinto(con: sqlite3.Connection, ids: list[int], username: str) -> int | None:
+    """Primer post cuyo autor, fecha o texto no coincide con su evento y con lo que entregó X."""
+    for i in ids:
+        *fila, crudo = con.execute("SELECT username, creado, texto, crudo FROM tweets_crudos WHERE id = ?",
+                                   (i,)).fetchone()
+        p = json.loads(crudo)
+        if fila != [username, p.get("created_at"), p.get("text", "")]:
+            return i
+    return None
+
+
 # Lo que puede fallar al leer un evento alterado: JSON inválido, campos que faltan o de otro tipo
 ILEGIBLE = (ValueError, KeyError, TypeError, OverflowError, RecursionError, OSError,
             sqlite3.InterfaceError, sqlite3.ProgrammingError)
@@ -173,6 +192,14 @@ def verificar(con: sqlite3.Connection) -> list[str]:
     def posts(d):
         if digesto_tweets(con, d["ids_nuevos"]) != d["digesto"]:
             return f"los posts de @{d['username']} fueron alterados"
+        if "digesto_filas" in d:
+            if digesto_filas(con, d["ids_nuevos"]) != d["digesto_filas"]:
+                return f"el autor, la fecha u otra columna de los posts de @{d['username']} fue alterada"
+            return None
+        # eventos anteriores a digesto_filas: se compara con el crudo, que sí está cubierto
+        i = post_distinto(con, d["ids_nuevos"], d["username"])
+        if i is not None:
+            return f"el autor, la fecha o el texto del post {i} no coincide con lo que se registró"
     return errores + revisar_eventos(con, "cuenta_ingerida", posts) + verificar_anclas(con)
 
 
@@ -493,7 +520,8 @@ def ingerir_cuenta(con: sqlite3.Connection, x: ClienteX, username: str) -> int:
             nuevos.append(int(p["id"]))
     # sin commit aquí: lo hace registrar(), y así los posts y su evento entran juntos o no entran
     registrar(con, "cuenta_ingerida", username=username, ids_nuevos=nuevos,
-              digesto=digesto_tweets(con, nuevos), primera_vez=since_id is None)
+              digesto=digesto_tweets(con, nuevos), digesto_filas=digesto_filas(con, nuevos),
+              primera_vez=since_id is None)
     return len(nuevos)
 
 

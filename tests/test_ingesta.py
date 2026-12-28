@@ -163,6 +163,37 @@ class IngestaTests(unittest.TestCase):
         self.con.execute("UPDATE eventos SET datos = '{\"usd\": 0}' WHERE n = 3")
         self.assertTrue(any("alterado" in e for e in ingesta.verificar(self.con)))
 
+    def test_verificar_protege_todas_las_columnas_del_post(self):
+        ingesta.correr(self.con, self.cliente(), self.cuentas)
+        self.con.execute("DROP TRIGGER tweets_sin_update")
+        self.con.commit()
+        for columna in ("user_id", "username", "creado", "texto", "crudo", "ingestado"):
+            self.assertEqual(ingesta.verificar(self.con), [])
+            self.con.execute(f"UPDATE tweets_crudos SET {columna} = '2020-01-01' WHERE id = 104")
+            errores = ingesta.verificar(self.con)
+            self.assertEqual(len(errores), 1, columna)
+            self.assertIn("@ana", errores[0])
+            self.con.rollback()
+        self.con.execute("ALTER TABLE tweets_crudos ADD COLUMN nueva TEXT")  # no cambia la huella
+        self.assertEqual(ingesta.verificar(self.con), [])
+
+    def test_posts_antiguos_se_comparan_con_lo_que_entrego_x(self):
+        # eventos anteriores a digesto_filas: solo traen el digesto de id y crudo
+        crudos = {7: {"id": "7", "text": "ETH a 4k", "created_at": "2026-10-10T10:00:00.000Z"}, 8: {"id": "8"}}
+        for i, p in crudos.items():
+            self.con.execute("INSERT INTO tweets_crudos VALUES (?, '1', 'ana', ?, ?, ?, '')",
+                             (i, p.get("created_at"), p.get("text", ""), json.dumps(p)))
+        ingesta.registrar(self.con, "cuenta_ingerida", username="ana", ids_nuevos=[7, 8],
+                          digesto=ingesta.digesto_tweets(self.con, [7, 8]), primera_vez=True)
+        self.con.execute("DROP TRIGGER tweets_sin_update")
+        self.con.commit()
+        for i in crudos:
+            for columna in ("username", "creado", "texto"):
+                self.assertEqual(ingesta.verificar(self.con), [])
+                self.con.execute(f"UPDATE tweets_crudos SET {columna} = 'otro' WHERE id = ?", (i,))
+                self.assertTrue(any(f"del post {i} " in e for e in ingesta.verificar(self.con)), (i, columna))
+                self.con.rollback()
+
     def test_un_evento_ilegible_se_informa_y_no_detiene_la_revision(self):
         ingesta.correr(self.con, self.cliente(), self.cuentas)
         ingesta.anclar(self.con, ejecutar=lambda *a, **k: SimpleNamespace(returncode=1, stderr="", stdout=""))
