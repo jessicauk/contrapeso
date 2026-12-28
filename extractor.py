@@ -82,7 +82,7 @@ SUFIJO = rf"(?:\s*({'|'.join(SUFIJOS)})(?!{PEGADO}))?+"
 NO_PRECIO = rf"(?:\s*%|{PEGADO})"
 RANGO = rf"({NUMERO}){SUFIJO}(?:\s*[-–]\s*\$?({NUMERO}){SUFIJO}(?!{NO_PRECIO}))?+"  # '61k' o '61-62k'
 NIVEL = re.compile(rf"(?:{PALABRAS_OPERATIVAS})\W*+(?:(?:at|en|a|on|of|de|bajo|below|under|"
-                   rf"sobre|above|in|is|es)\W++){{0,3}}+(?:usd\s*+)?+{RANGO}")
+                   rf"sobre|above|in|is|es)\W++){{0,3}}+(?:usd\W*+)?+{RANGO}")
 # Cualquier precio del texto. Ni porcentajes ni plazos, tampoco en rango: '75%', '50-75%', '7-10d'.
 PRECIO = re.compile(rf"(?:(?<![\w.,])|(?<=usd)){RANGO}(?!{NO_PRECIO}|[-–]{NUMERO}{NO_PRECIO})")
 

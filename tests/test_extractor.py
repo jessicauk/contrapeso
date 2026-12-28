@@ -195,6 +195,7 @@ class ExtractorTests(unittest.TestCase):
                             ("BTC se ve raro, entrada 92-90k", "92-90k"),
                             ("BTC se ve raro, stop loss usd90k", "usd90k"),
                             ("BTC se ve raro, stop en usd 90k", "90k"),
+                            ("BTC se ve raro, stop loss USD $90k", "$90k"),
                             ("BTC se ve raro, stop loss 90k - 5%", "90k")):
             self.assertEqual(self.codigos(texto, 90000, cita), ["NIVEL_OPERATIVO"], texto)
         # el mismo número también aparece como objetivo: no es solo un stop
@@ -205,12 +206,14 @@ class ExtractorTests(unittest.TestCase):
             self.assertEqual(self.codigos("BTC raro, stop loss 2.345", precio, "2.345"), ["NIVEL_OPERATIVO"])
 
     def test_stop_con_signos_delante_del_precio(self):
-        for texto in ("stop: 90k", "SL @ $90k", "stop en: 90k", "stop loss at $ 90k"):
+        for texto in ("stop: 90k", "SL @ $90k", "stop en: 90k", "stop loss at $ 90k",
+                      "stop loss USD $90k", "stop en USD: 90k", "SL usd90k"):
             self.assertEqual(extractor.niveles_operativos(texto), [90000], texto)
 
     def test_un_post_hostil_no_cuelga_las_reglas(self):
-        casos = [f"BTC a 100k stop{c * n}x" for c, n in ((":", 200), ("@", 200), (":@", 100), (" a", 200))]
-        casos += [f"BTC a 100k {c * 5000}x" for c in ("stop ", "stop:", "1-", "1,", "1 ", "9", "usd", "mil ")]
+        casos = [f"BTC a 100k stop{c * n}x" for c, n in ((":", 200), ("@", 200), (":@", 100), (" a", 200),
+                                                         (" usd:", 200))]
+        casos += [f"BTC a 100k {c * 5000}x" for c in ("stop ", "stop:", "stop usd:", "1-", "1,", "1 ", "9", "usd", "mil ")]
         for texto in casos:
             inicio = time.perf_counter()
             self.codigos(texto, 100000, "BTC a 100k")
