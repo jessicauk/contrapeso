@@ -153,6 +153,33 @@ def verificar(con: sqlite3.Connection) -> list[str]:
     return errores + verificar_anclas(con)
 
 
+def filas_sin_evento(con: sqlite3.Connection, nombre: str, consulta: str, cubiertas: set) -> list[str]:
+    """Aviso si la consulta devuelve filas que ningún evento cubre."""
+    faltan = [f[0] if len(f) == 1 else f for f in con.execute(consulta) if tuple(f) not in cubiertas]
+    if not faltan:
+        return []
+    muestra = ", ".join(map(str, faltan[:5])) + (", ..." if len(faltan) > 5 else "")
+    return [f"{len(faltan)} {nombre} sin su evento en la bitácora ({muestra})"]
+
+
+def datos_eventos(con: sqlite3.Connection, tipo: str) -> list[dict]:
+    return [json.loads(d) for (d,) in con.execute("SELECT datos FROM eventos WHERE tipo = ?", (tipo,))]
+
+
+def sin_evento(con: sqlite3.Connection) -> list[str]:
+    """Filas que la cadena no protege: quedaron de una interrupción o se insertaron a mano.
+    Solo informa; la base no se repara."""
+    cubiertas = {(i,) for d in datos_eventos(con, "cuenta_ingerida") for i in d["ids_nuevos"]}
+    return filas_sin_evento(con, "posts", "SELECT id FROM tweets_crudos ORDER BY id", cubiertas)
+
+
+def imprimir_avisos(avisos: list[str], integra: str) -> None:
+    """Sin avisos, el mensaje de éxito; con ellos, no se afirma que todo esté íntegro."""
+    print("Lo registrado en la bitácora está íntegro, pero hay filas fuera de ella." if avisos else integra)
+    for a in avisos:
+        print(f"Aviso: {a}. La cadena no puede probar que no se alteraron.")
+
+
 # ---------------- Anclaje externo ----------------
 def carpeta_anclas(con: sqlite3.Connection) -> Path | None:
     """anclas/ junto al archivo de la base (así cada base tiene las suyas)."""
@@ -418,7 +445,7 @@ def ingerir_cuenta(con: sqlite3.Connection, x: ClienteX, username: str) -> int:
                            json.dumps(p, ensure_ascii=False, sort_keys=True), ahora()))
         if cur.rowcount:
             nuevos.append(int(p["id"]))
-    con.commit()
+    # sin commit aquí: lo hace registrar(), y así los posts y su evento entran juntos o no entran
     registrar(con, "cuenta_ingerida", username=username, ids_nuevos=nuevos,
               digesto=digesto_tweets(con, nuevos), primera_vez=since_id is None)
     return len(nuevos)
@@ -492,7 +519,7 @@ def main(argv=None) -> int:
             if errores:
                 print("La cadena NO es íntegra:\n  - " + "\n  - ".join(errores))
                 return 1
-            print(f"Cadena íntegra: {total} eventos verificados.")
+            imprimir_avisos(sin_evento(con), f"Cadena íntegra: {total} eventos verificados.")
             for linea in estado_sellos(con) or ["Sin anclas todavía (corre --anclar)."]:
                 print(f"  · {linea}")
             return 0

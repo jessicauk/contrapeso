@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import sqlite3
@@ -5,12 +6,15 @@ import sqlite3
 import requests
 import time
 import unittest
+from contextlib import redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import patch
 from pathlib import Path
 import tempfile
 
 import ingesta
+
+conectar = ingesta.conectar  # la original, para cuando se reemplaza en una prueba
 
 
 class Respuesta:
@@ -122,6 +126,36 @@ class IngestaTests(unittest.TestCase):
                     "DELETE FROM eventos", "UPDATE eventos SET datos = '{}'"):
             with self.assertRaises(sqlite3.IntegrityError, msg=sql):
                 self.con.execute(sql)
+
+    def test_una_interrupcion_no_deja_posts_sin_evento(self):
+        with patch.object(ingesta, "digesto_tweets", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                ingesta.correr(self.con, self.cliente(), self.cuentas)
+        self.con.rollback()  # lo que hace SQLite al cerrar la conexión
+        self.assertEqual(self.contar(), 0)
+        r = ingesta.correr(self.con, self.cliente(), self.cuentas)  # la siguiente los vuelve a traer
+        self.assertEqual(r["nuevos"], {"ana": 3, "beto": 1})
+        self.assertEqual((ingesta.verificar(self.con), ingesta.sin_evento(self.con)), ([], []))
+
+    def test_avisa_de_posts_sin_evento(self):
+        ingesta.correr(self.con, self.cliente(), self.cuentas)
+        self.con.execute("INSERT INTO tweets_crudos VALUES (999, '1', 'ana', NULL, 'x', '{}', '')")
+        self.con.commit()
+        self.assertEqual(ingesta.verificar(self.con), [])  # la cadena sola no lo ve
+        avisos = ingesta.sin_evento(self.con)
+        self.assertEqual(len(avisos), 1)
+        self.assertIn("999", avisos[0])
+        self.assertEqual(self.contar(), 5)  # solo informa
+
+    def test_verificar_muestra_el_aviso_sin_fallar(self):
+        ruta = Path(self.tmp.name) / "t.db"
+        self.con.execute("INSERT INTO tweets_crudos VALUES (999, '1', 'ana', NULL, 'x', '{}', '')")
+        self.con.commit()
+        salida = io.StringIO()
+        with patch.object(ingesta, "conectar", lambda: conectar(ruta)), redirect_stdout(salida):
+            self.assertEqual(ingesta.main(["--verificar"]), 0)
+        self.assertIn("Aviso: 1 posts sin su evento", salida.getvalue())
+        self.assertNotIn("Cadena íntegra", salida.getvalue())  # no se contradice
 
     def test_verificar_detecta_alteracion(self):
         ingesta.correr(self.con, self.cliente(), self.cuentas)

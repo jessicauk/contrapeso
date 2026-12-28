@@ -220,6 +220,16 @@ def verificar(con: sqlite3.Connection) -> list[str]:
     return errores
 
 
+def sin_evento(con: sqlite3.Connection) -> list[str]:
+    """Como ingesta.sin_evento(), más extracciones y predicciones. Solo informa."""
+    cubiertas = {(d["tweet_id"], d["version"]) for d in ingesta.datos_eventos(con, "extraccion")}
+    avisos = ingesta.sin_evento(con)
+    for tabla in ("extracciones", "predicciones"):
+        avisos += ingesta.filas_sin_evento(
+            con, tabla, f"SELECT tweet_id, version FROM {tabla} ORDER BY tweet_id, version", cubiertas)
+    return avisos
+
+
 # ---------------- Validación determinista después del LLM ----------------
 def normalizar(texto: str) -> str:
     """Quita diferencias que no cambian el significado: entidades HTML, formas Unicode
@@ -627,7 +637,7 @@ def main(argv=None) -> int:
             if errores:
                 print("La base NO es íntegra:\n  - " + "\n  - ".join(errores))
                 return 1
-            print("Cadena y predicciones íntegras.")
+            ingesta.imprimir_avisos(sin_evento(con), "Cadena y predicciones íntegras.")
             return 0
         if args.listar:
             listar(con)

@@ -122,6 +122,10 @@ reescriba completa, `--anclar` guarda el último hash en `anclas/` y, con
 `opentimestamps-client`, lo sella en Bitcoin. Una cuenta nueva solo trae sus
 posts más recientes, nunca el historial completo.
 
+`--verificar`, en los tres scripts, también avisa de filas sin su evento en
+la bitácora, por una interrupción o porque se insertaron a mano. La cadena no
+las protege. El aviso no cambia el código de salida ni repara nada.
+
 ### 5. Extraer predicciones
 
 ```sh

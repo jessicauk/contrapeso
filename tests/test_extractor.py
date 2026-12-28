@@ -347,6 +347,22 @@ class ExtractorTests(unittest.TestCase):
         self.con.execute("UPDATE predicciones SET referencia = '9999'")
         self.assertTrue(extractor.verificar(self.con))
 
+    def test_avisa_de_extracciones_y_predicciones_sin_evento(self):
+        self.insertar(post(1, "ETH a 4k"), post(2, "BTC sube"))
+        extractor.extraer(self.con, self.modelo({"predicciones": [
+            {"token": "ETH", "tipo": "precio_mayor", "referencia": 4000, "cita": "ETH a 4k"}]}, {"predicciones": []}))
+        propios = lambda: [a for a in extractor.sin_evento(self.con) if "posts" not in a.split(" sin ")[0]]
+        self.assertEqual(propios(), [])
+        self.con.execute("INSERT INTO extracciones SELECT 7, version, fecha, modelo, estado, detalle "
+                         "FROM extracciones WHERE tweet_id = 1")
+        self.con.execute("INSERT INTO predicciones (tweet_id, version, username, token, tipo, referencia, "
+                         "enunciado, fecha_post, fecha_resolucion, plazo_explicito, cita) SELECT 8, version, "
+                         "username, token, tipo, referencia, enunciado, fecha_post, fecha_resolucion, "
+                         "plazo_explicito, cita FROM predicciones")
+        self.con.commit()
+        self.assertEqual(extractor.verificar(self.con), [])
+        self.assertEqual([a.split(" sin ")[0] for a in propios()], ["1 extracciones", "1 predicciones"])
+
     def test_post_largo_usa_note_tweet(self):
         self.insertar(post(1, "corto…", note_tweet={"text": "texto completo: ETH a 4k"}))
         r = extractor.extraer(self.con, self.modelo({"predicciones": [

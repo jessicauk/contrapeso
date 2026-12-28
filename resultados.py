@@ -186,6 +186,13 @@ def verificar(con: sqlite3.Connection) -> list[str]:
     return errores
 
 
+def sin_evento(con: sqlite3.Connection) -> list[str]:
+    """Como extractor.sin_evento(), más los resultados. Solo informa."""
+    cubiertas = {(d["prediccion_id"],) for d in ingesta.datos_eventos(con, "resultado")}
+    return extractor.sin_evento(con) + ingesta.filas_sin_evento(
+        con, "resultados", "SELECT prediccion_id FROM resultados ORDER BY prediccion_id", cubiertas)
+
+
 def resolver_vencidas(con: sqlite3.Connection, precios: Precios) -> dict:
     lote = vencidas(con)
     ingesta.registrar(con, "resultados_inicio", vencidas=len(lote), fuente=FUENTE)
@@ -208,7 +215,7 @@ def resolver_vencidas(con: sqlite3.Connection, precios: Precios) -> dict:
                     (pid, ingesta.ahora(), FUENTE, r["precio_inicio"], r["precio_cierre"], r["extremo"],
                      r["ref_inicio"], r["ref_cierre"], int(r["acierto_cierre"]),
                      None if r["acierto_toco"] is None else int(r["acierto_toco"]), int(r["trivial"])))
-        con.commit()
+        # sin commit aquí: lo hace registrar(), y así el resultado y su evento entran juntos o no entran
         ingesta.registrar(con, "resultado", prediccion_id=pid, acierto_cierre=bool(r["acierto_cierre"]),
                           acierto_toco=r["acierto_toco"], trivial=bool(r["trivial"]),
                           digesto=digesto_resultado(con, pid))
@@ -300,7 +307,7 @@ def main(argv=None) -> int:
             if errores:
                 print("La base NO es íntegra:\n  - " + "\n  - ".join(errores))
                 return 1
-            print("Cadena, predicciones y resultados íntegros.")
+            ingesta.imprimir_avisos(sin_evento(con), "Cadena, predicciones y resultados íntegros.")
             return 0
         if args.historial:
             imprimir_historial(con)
