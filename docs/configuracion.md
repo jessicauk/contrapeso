@@ -49,8 +49,15 @@ La antigua variable `MODELO` ya no se usa.
   5 USD, registrado en `gastos.jsonl` por agente. El techo se comprueba
   antes de cada llamada al modelo con una estimación del peor caso; si una
   llamada pudiera superarlo, no se hace y la corrida se detiene. Las
-  llamadas que fallan sin reportar tokens se registran con su peor caso. No
-  distingue descuentos de caché ni otros cargos.
+  llamadas que fallan sin reportar tokens se registran con su peor caso,
+  también los timeouts, que Kimi cobra. Solo se descuentan los rechazos
+  anteriores a que el modelo trabaje: clave, permiso, modelo, cupo o formato
+  inválidos, o conexión que nunca se abrió. Kimi no documenta si los cobra:
+  se supone que no, así que compara de vez en cuando `gastos.jsonl` con tu
+  consola. No distingue descuentos de caché ni otros cargos.
+- `extractor.py` se detiene si falla la clave, el permiso, el modelo, el cupo
+  o la conexión, o tras 3 errores seguidos del proveedor. Los posts
+  restantes quedan pendientes, y los que fallaron pasan al final de la cola.
 - La ingesta de X requiere `X_BEARER`, `X_PRECIO_POST_USD` y
   `X_PRECIO_USUARIO_USD`, con su propio tope `CONTRAPESO_TOPE_USD`
   (5 por defecto).

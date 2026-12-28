@@ -30,7 +30,7 @@ from crewai import Agent, Task, Crew, Process
 from crewai.tools import tool
 
 from ficha import CARPETA as FICHAS
-from llm import crewai_llm, provider, settings
+from llm import crewai_llm, provider, settings, sin_cobro
 from texto import delimitar
 
 BASE = Path(__file__).parent
@@ -146,9 +146,10 @@ class Presupuesto:
             self.reservas[clave] = (agente, peor)
             return clave
 
-    def _conciliar(self, clave: object, real: float) -> None:
-        """Cambia la reserva por el costo real. Si el proveedor no lo reportó, la reserva se queda."""
-        if real > 0:
+    def _conciliar(self, clave: object, real: float, rechazada: bool = False) -> None:
+        """Cambia la reserva por el costo real. Si el proveedor no lo reportó, la reserva se queda,
+        salvo que rechazara la petición sin cobrarla."""
+        if real > 0 or rechazada:
             with self.candado:
                 self.usado += real - self.reservas.pop(clave)[1]
 
@@ -169,24 +170,42 @@ class Presupuesto:
             uso = llm.get_token_usage_summary()
             return (uso.prompt_tokens * ent + uso.completion_tokens * sal) / 1e6
 
+        def respondidas() -> int:
+            return getattr(llm.get_token_usage_summary(), "successful_requests", 0)
+
+        def al_fallar(e: Exception, clave: object, antes: float, previas: int) -> None:
+            """Devuelve la reserva solo si se rechazó sin cobrar. Con response_model CrewAI puede hacer
+            dos peticiones: si la primera respondió sin decir su costo, la reserva se queda."""
+            real = costo() - antes
+            if sin_cobro(e) and (real > 0 or respondidas() == previas):
+                self._conciliar(clave, real, rechazada=True)
+
         def peor_caso(messages, tools=None, *args, response_model=None, **kwargs) -> float:
             esquema = response_model.model_json_schema() if response_model else None
             chars = len(json.dumps([messages, tools, esquema], ensure_ascii=False, default=str))
             peor = (chars / CHARS_POR_TOKEN * ent + MAX_TOKENS * sal) / 1e6
             return peor * 2 if response_model else peor  # CrewAI repite la petición si no hay parsed
 
-        # Si la llamada falla, la reserva no se devuelve: el proveedor pudo haberla cobrado.
+        # Si la llamada falla, la reserva solo se devuelve cuando consta que no se cobró.
         def call_vigilada(messages, *args, **kwargs):
-            antes = costo()
+            antes, previas = costo(), respondidas()
             clave = self._reservar(agente, peor_caso(messages, *args, **kwargs))
-            respuesta = call(messages, *args, **kwargs)
+            try:
+                respuesta = call(messages, *args, **kwargs)
+            except Exception as e:
+                al_fallar(e, clave, antes, previas)
+                raise
             self._conciliar(clave, costo() - antes)
             return respuesta
 
         async def acall_vigilada(messages, *args, **kwargs):
-            antes = costo()
+            antes, previas = costo(), respondidas()
             clave = self._reservar(agente, peor_caso(messages, *args, **kwargs))
-            respuesta = await acall(messages, *args, **kwargs)
+            try:
+                respuesta = await acall(messages, *args, **kwargs)
+            except Exception as e:
+                al_fallar(e, clave, antes, previas)
+                raise
             self._conciliar(clave, costo() - antes)
             return respuesta
 

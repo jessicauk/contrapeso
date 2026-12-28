@@ -23,7 +23,8 @@ Qué hace:
 ASILO en CÓDIGO:
     A. AISLAMIENTO      -> el modelo solo ve el texto del post, la fecha y el autor, delimitados como dato
     S. SUPERVISIÓN      -> no toca tus fichas; solo agrega filas a tablas inmutables
-    I. ITERACIÓN        -> MAX_REINTENTOS por post con los errores de validación; luego se rechaza
+    I. ITERACIÓN        -> MAX_REINTENTOS por post con los errores de validación; luego se rechaza.
+                           MAX_ERRORES_SEGUIDOS del proveedor, o un rechazo de clave o saldo, detienen el lote
     L. LÍMITES          -> MAX_POSTS por corrida, MAX_TOKENS por llamada y el techo mensual compartido
                            con contrapeso_m1.py, revisado ANTES de cada llamada con el peor caso
     O. OBSERVABILIDAD   -> cada extracción en la bitácora encadenada de ingesta.db + gastos.jsonl
@@ -45,7 +46,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 import ingesta
 from ficha import TIPOS_PREDICCION
-from llm import settings, provider
+from llm import falla_general, filtrado, provider, settings, sin_cobro
 from texto import delimitar, quitar_invisibles
 
 BASE = Path(__file__).parent
@@ -55,6 +56,7 @@ VERSION = 5                     # súbela si cambias el prompt o las reglas: re-
 MAX_POSTS = 50                  # L. posts por corrida
 MAX_TOKENS = 600                # L. tope de salida por llamada
 MAX_REINTENTOS = 1              # I. segundo intento con los errores de validación
+MAX_ERRORES_SEGUIDOS = 3        # I. fallos seguidos del proveedor que detienen el lote
 MAX_COSTO_MES_USD = 5.00        # L. el mismo techo mensual que contrapeso_m1.py (gastos.jsonl)
 HORIZONTE_DIAS = 30             # plazo que se asigna en CÓDIGO cuando el post no dice uno
 HORIZONTE_MAX_DIAS = 365
@@ -193,10 +195,13 @@ def texto_post(crudo: str) -> str:
 
 
 def pendientes(con: sqlite3.Connection, limite: int) -> list[tuple]:
+    """Primero los que menos veces fallaron: uno que falla siempre no bloquea a los demás."""
     return con.execute(
-        "SELECT t.id, t.username, t.creado, t.crudo FROM tweets_crudos t "
+        "WITH fallos AS (SELECT json_extract(datos, '$.tweet_id') AS id, COUNT(*) AS n FROM eventos "
+        "WHERE tipo = 'extraccion_error' GROUP BY 1) "
+        "SELECT t.id, t.username, t.creado, t.crudo FROM tweets_crudos t LEFT JOIN fallos f ON f.id = t.id "
         "WHERE NOT EXISTS (SELECT 1 FROM extracciones e WHERE e.tweet_id = t.id AND e.version = ?) "
-        "ORDER BY t.id LIMIT ?", (VERSION, limite)).fetchall()
+        "ORDER BY COALESCE(f.n, 0), t.id LIMIT ?", (VERSION, limite)).fetchall()
 
 
 def digesto_predicciones(con: sqlite3.Connection, tweet_id: int, version: int) -> str:
@@ -429,9 +434,10 @@ class Modelo:
                                 f"${peor:.4f} superaría el techo de ${MAX_COSTO_MES_USD:.2f}")
         try:
             texto, ent, sal = self.llamar(mensajes)
-        except Exception:
-            self.uso["llamadas"] += 1
-            self.usd += peor  # el proveedor pudo haberla cobrado: cuenta contra el techo
+        except Exception as e:
+            if not sin_cobro(e):
+                self.uso["llamadas"] += 1
+                self.usd += peor  # el proveedor pudo haberla cobrado: cuenta contra el techo
             raise
         # si el proveedor no reporta tokens, se cobra el peor caso
         ent = ent if ent is not None else int(chars / CHARS_POR_TOKEN)
@@ -499,22 +505,33 @@ def extraer(con, modelo: Modelo, limite: int = MAX_POSTS) -> dict:
     lote = pendientes(con, limite)
     ingesta.registrar(con, "extractor_inicio", pendientes=len(lote), version=VERSION, modelo=modelo.nombre)
     resumen = {"prediccion": 0, "sin_prediccion": 0, "rechazado": 0, "aislado": 0, "error": 0,
-               "tope": None}
+               "tope": None, "detenido": None}
+    seguidos = 0
     try:
         for tweet_id, username, creado, crudo in lote:
             try:
                 estado = extraer_post(con, modelo, tweet_id, username, creado, crudo)
                 resumen[estado] += 1
+                if estado != "aislado":  # un aislado no llama al modelo: no dice si el servicio responde
+                    seguidos = 0
                 print(f"{tweet_id} @{username}: {estado}")
             except TopeAlcanzado as e:
                 resumen["tope"] = str(e)
                 print(f"Techo de gasto alcanzado, se detiene: {e}")
                 break
-            except Exception as e:  # un error del proveedor no tumba el lote; el post queda pendiente
+            except Exception as e:  # el post queda pendiente; un fallo aislado no tumba el lote
                 con.rollback()
                 resumen["error"] += 1
                 ingesta.registrar(con, "extraccion_error", tweet_id=tweet_id, error=str(e)[:500])
                 print(f"{tweet_id} @{username}: ERROR {e}")
+                seguidos += not filtrado(e)  # un post bloqueado no debe frenar a los que siguen
+                if falla_general(e):
+                    resumen["detenido"] = "clave, permiso, modelo, cupo o conexión con el proveedor"
+                elif seguidos >= MAX_ERRORES_SEGUIDOS:
+                    resumen["detenido"] = f"{seguidos} errores seguidos del proveedor"
+                if resumen["detenido"]:
+                    print(f"Se detiene: {resumen['detenido']}. Los posts restantes quedan pendientes.")
+                    break
     finally:  # O. el gasto se registra aunque la corrida falle
         if modelo.uso["llamadas"]:
             registrar_gasto(modelo.nombre, modelo.uso, modelo.usd)

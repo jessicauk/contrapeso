@@ -22,6 +22,44 @@ def url_segura(var, predeterminada):
     return url
 
 
+def causas(e):
+    """El error y los que lo originaron: CrewAI envuelve algunos errores del proveedor."""
+    vistos = []
+    while e is not None and not any(e is v for v in vistos):  # CrewAI hace 'raise e from e'
+        vistos.append(e)
+        yield e
+        e = e.__cause__
+
+
+def falla_general(e):
+    """True si a cualquier otra petición le pasaría lo mismo: clave, permiso, modelo o cupo
+    rechazados, o conexión que nunca se abrió."""
+    for c in causas(e):
+        codigo = getattr(c, 'status_code', None)
+        if codigo is not None:
+            return codigo in (401, 403, 404, 429)
+        if type(c).__name__ in ('ConnectError', 'ConnectTimeout'):  # de httpx
+            return True
+    return False
+
+
+def sin_cobro(e):
+    """True solo si el proveedor rechazó la petición antes de que el modelo trabajara: una falla
+    general o un formato inválido.
+
+    Kimi no documenta si cobra esos rechazos; se supone que no. Ante cualquier otra duda es False y
+    la llamada cuenta con su peor caso: Kimi sí cobra los timeouts, y un content_filter (400) puede
+    saltar por la respuesta ya generada."""
+    return falla_general(e) or any(
+        getattr(c, 'status_code', None) == 400 and getattr(c, 'type', None) == 'invalid_request_error'
+        for c in causas(e))
+
+
+def filtrado(e):
+    """True si el proveedor bloqueó el contenido: el problema es de ese texto, no del servicio."""
+    return any(getattr(c, 'type', None) == 'content_filter' for c in causas(e))
+
+
 def provider(agent=None):
     """Proveedor efectivo de un agente (o el global si no tiene uno propio)."""
     load_dotenv(Path(__file__).with_name('.env'))

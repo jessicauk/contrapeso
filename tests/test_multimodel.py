@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import json
 import os
 from pathlib import Path
@@ -103,6 +104,55 @@ class MultimodelTests(unittest.TestCase):
             llm.settings()
 
 
+def error_http(codigo, tipo='x'):
+    """El error que lanza el cliente de OpenAI ante esa respuesta, sin tocar la red."""
+    import httpx
+    import openai
+    respuesta = httpx.Response(codigo, request=httpx.Request('POST', 'https://ejemplo.test'))
+    cuerpo = {'message': 'm', 'type': tipo}
+    return openai.OpenAI(api_key='k')._make_status_error('m', body={'error': cuerpo}, response=respuesta)
+
+
+def error_de_red(clase):
+    import httpx
+    import openai
+    peticion = httpx.Request('POST', 'https://ejemplo.test')
+    e = (openai.APITimeoutError(request=peticion) if 'Timeout' in clase
+         else openai.APIConnectionError(request=peticion))
+    e.__cause__ = getattr(httpx, clase)('m')
+    return e
+
+
+class SinCobroTests(unittest.TestCase):
+    def test_rechazos_antes_de_llegar_al_modelo(self):
+        for e in (*(error_http(c) for c in (401, 403, 404, 429)), error_http(400, 'invalid_request_error'),
+                  error_de_red('ConnectError'), error_de_red('ConnectTimeout')):
+            self.assertTrue(llm.sin_cobro(e), repr(e))
+            envuelto = ValueError('CrewAI lo envuelve')
+            envuelto.__cause__ = e
+            self.assertTrue(llm.sin_cobro(envuelto), repr(e))
+
+    def test_un_error_que_es_su_propia_causa_no_cuelga(self):
+        propio, a, b = ValueError('x'), ValueError('a'), ValueError('b')
+        propio.__cause__ = propio  # CrewAI hace 'raise e from e'
+        a.__cause__, b.__cause__ = b, a
+        for e in (propio, a):
+            self.assertEqual(len(list(itertools.islice(llm.causas(e), 10))), 1 if e is propio else 2)
+            self.assertFalse(llm.sin_cobro(e) or llm.filtrado(e) or llm.falla_general(e))
+
+    def test_un_formato_rechazado_no_es_falla_general(self):
+        self.assertFalse(llm.falla_general(error_http(400, 'invalid_request_error')))
+        self.assertFalse(llm.falla_general(error_http(500)))
+        for e in (error_http(401), error_http(429), error_de_red('ConnectError')):
+            self.assertTrue(llm.falla_general(e), repr(e))
+
+    def test_lo_dudoso_se_cobra(self):
+        for e in (error_http(400, 'content_filter'), error_http(400), error_http(499), error_http(500),
+                  error_http(503), error_http(504), error_de_red('ReadTimeout'), error_de_red('ReadError'),
+                  RuntimeError('timeout'), ValueError('401')):
+            self.assertFalse(llm.sin_cobro(e), repr(e))
+
+
 class SinRedTests(unittest.TestCase):
     def test_la_telemetria_de_crewai_esta_apagada(self):
         from crewai.telemetry.telemetry import Telemetry
@@ -170,6 +220,39 @@ class PresupuestoTests(unittest.TestCase):
             modulo.registrar_gasto({'DIRECTOR': SimpleNamespace(llm=falso)}, {'DIRECTOR': self.CARO}, 'f',
                                    presupuesto.sin_conciliar())
             self.assertAlmostEqual(modulo.gastado_este_mes(), 1.2)
+
+    def test_un_rechazo_sin_cobro_devuelve_la_reserva(self):
+        for modo in ('call', 'acall'):
+            falso, presupuesto = LLMFalso(error=error_http(401)), modulo.Presupuesto(1.0)
+            presupuesto.vigilar(falso, self.CARO, 'DIRECTOR')
+            with self.assertRaises(Exception):
+                falso.call('a') if modo == 'call' else asyncio.run(falso.acall('a'))
+            self.assertAlmostEqual(presupuesto.usado, 1.0)
+            self.assertEqual(presupuesto.sin_conciliar(), {})
+
+    def test_un_rechazo_tras_una_peticion_cobrada_cuenta_lo_consumido(self):
+        class Parcial(LLMFalso):  # con response_model CrewAI puede hacer dos peticiones
+            def call(self, messages, *args, **kwargs):
+                self.uso.completion_tokens += 100
+                raise error_http(429)
+        falso, presupuesto = Parcial(), modulo.Presupuesto(0)
+        presupuesto.vigilar(falso, self.CARO, 'DIRECTOR')
+        with self.assertRaises(Exception):
+            falso.call('a', response_model=modulo.Veredicto)
+        self.assertAlmostEqual(presupuesto.usado, 0.1)
+        self.assertEqual(presupuesto.sin_conciliar(), {})
+
+    def test_un_rechazo_tras_una_peticion_sin_tokens_conserva_la_reserva(self):
+        class SinTokens(LLMFalso):
+            def call(self, messages, *args, **kwargs):
+                self.uso.successful_requests = 1  # la primera respondió, pero no dijo cuánto costó
+                raise error_http(429)
+        falso, presupuesto = SinTokens(), modulo.Presupuesto(0)
+        falso.uso.successful_requests = 0
+        presupuesto.vigilar(falso, self.CARO, 'DIRECTOR')
+        with self.assertRaises(Exception):
+            falso.call('a', response_model=modulo.Veredicto)
+        self.assertAlmostEqual(presupuesto.usado, 2.4)
 
     def test_lo_conciliado_no_se_registra_dos_veces(self):
         falso, presupuesto = LLMFalso(salida=100), modulo.Presupuesto(0)
