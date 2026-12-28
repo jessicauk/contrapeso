@@ -30,6 +30,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -145,12 +146,14 @@ def digesto_filas(con: sqlite3.Connection, ids: list[int]) -> str:
 
 
 def post_distinto(con: sqlite3.Connection, ids: list[int], username: str) -> int | None:
-    """Primer post cuyo autor, fecha o texto no coincide con su evento y con lo que entregó X."""
+    """Primer post cuyo autor, fecha o texto no coincide con su evento y con lo que entregó X.
+    `ingestado` no se puede comparar: solo lo cubre digesto_filas()."""
     for i in ids:
-        *fila, crudo = con.execute("SELECT username, creado, texto, crudo FROM tweets_crudos WHERE id = ?",
-                                   (i,)).fetchone()
+        user_id, *fila, crudo = con.execute(
+            "SELECT user_id, username, creado, texto, crudo FROM tweets_crudos WHERE id = ?", (i,)).fetchone()
         p = json.loads(crudo)
-        if fila != [username, p.get("created_at"), p.get("text", "")]:
+        if (fila != [username, p.get("created_at"), p.get("text", "")]
+                or p.get("author_id", user_id) != user_id):
             return i
     return None
 
@@ -200,7 +203,88 @@ def verificar(con: sqlite3.Connection) -> list[str]:
         i = post_distinto(con, d["ids_nuevos"], d["username"])
         if i is not None:
             return f"el autor, la fecha o el texto del post {i} no coincide con lo que se registró"
-    return errores + revisar_eventos(con, "cuenta_ingerida", posts) + verificar_anclas(con)
+    return (errores + revisar_eventos(con, "cuenta_ingerida", posts) + verificar_cuentas(con)
+            + verificar_anclas(con))
+
+
+# ---------------- Tabla de cuentas contra la bitácora ----------------
+# `cuentas` se puede modificar (no tiene triggers), así que lo que vale es lo que anotó la bitácora.
+def cuentas_registradas(con: sqlite3.Connection) -> dict[str, dict]:
+    """Estado de cada cuenta según sus eventos: razon, activa y, si se anotó, user_id.
+    `conflicto` es otro identificador que dio X y se olvida al retirar la cuenta; `esperado`,
+    el que se tenía entonces, no se olvida: solo se acepta si X vuelve a dar ese."""
+    cuentas = {}
+    for tipo, datos in con.execute(
+            "SELECT tipo, datos FROM eventos WHERE tipo IN ('cuenta_alta', 'cuenta_reactivada', "
+            "'cuenta_razon_cambiada', 'cuenta_retirada', 'cuenta_resuelta', 'cuenta_conflicto') ORDER BY n"):
+        try:
+            d = json.loads(datos)
+            if tipo == "cuenta_resuelta":
+                cambio = {"user_id": d["user_id"]}
+            elif tipo == "cuenta_conflicto":
+                cambio = {"conflicto": d["user_id_recibido"], "esperado": d["user_id_esperado"]}
+            elif tipo == "cuenta_retirada":
+                cambio = {"activa": 0, "conflicto": None}
+            else:
+                cambio = {"razon": d["razon"], "activa": 1}
+            if isinstance(d["username"], str):
+                cuentas.setdefault(d["username"], {}).update(cambio)
+        except ILEGIBLE:  # verificar() ya informa de que el evento fue alterado
+            continue
+    return cuentas
+
+
+def alteracion(fila, registrada: dict | None) -> str | None:
+    """En qué difieren la razón y el estado de la tabla, (razon, activa), de los de la bitácora."""
+    if fila is None:
+        return "está en la bitácora, pero se borró de la tabla"
+    if not registrada or "razon" not in registrada:
+        return "está en la tabla, pero no tiene su alta en la bitácora"
+    if tuple(fila) != (registrada["razon"], registrada["activa"]):
+        return (f"la tabla dice razón {fila[0]!r} y activa {fila[1]!r}, pero la bitácora anotó razón "
+                f"{registrada['razon']!r} y activa {registrada['activa']!r}")
+    return None
+
+
+def posts_cubiertos(con: sqlite3.Connection) -> set:
+    return claves_cubiertas(con, "cuenta_ingerida", lambda d: [(i,) for i in d["ids_nuevos"]])
+
+
+def autores_de_posts(con: sqlite3.Connection) -> dict[str, set]:
+    """{cuenta: author_id que entregó X}, solo con posts que protege la bitácora."""
+    cubiertos, autores = posts_cubiertos(con), {}
+    for i, username, crudo in con.execute("SELECT id, username, crudo FROM tweets_crudos"):
+        if (i,) in cubiertos:
+            try:
+                autores.setdefault(username, set()).add(json.loads(crudo)["author_id"])
+            except ILEGIBLE:
+                continue
+    return {u: a for u, a in autores.items() if a}
+
+
+def problema_id(user_id: str | None, registrada: dict, autores: set) -> str | None:
+    """Por qué no se puede confiar en el identificador de X de una cuenta, o None."""
+    anotado = registrada.get("user_id", registrada.get("esperado", user_id))
+    if anotado != user_id:
+        return f"su identificador ({user_id}) no es el que anotó la bitácora ({anotado})"
+    if autores - {user_id}:
+        return f"su identificador ({user_id}) no es el del autor de sus posts guardados"
+    return None
+
+
+def verificar_cuentas(con: sqlite3.Connection) -> list[str]:
+    registradas, autores, errores = cuentas_registradas(con), autores_de_posts(con), []
+    filas = {u: resto for u, *resto in con.execute("SELECT username, user_id, razon, activa FROM cuentas")}
+    for u, reg in registradas.items():
+        if problema := alteracion(filas[u][1:] if u in filas else None, reg):
+            errores.append(f"cuenta @{u}: {problema}")
+    for u, (uid, _, _) in filas.items():
+        problema = problema_id(uid, registradas.get(u, {}), autores.get(u, set()))
+        # una cuenta recién dada de alta aún no tiene identificador, y eso no es una alteración
+        if problema and (uid is not None or len(autores.get(u, ())) > 1
+                         or registradas.get(u, {}).keys() & {"user_id", "esperado"}):
+            errores.append(f"cuenta @{u}: {problema}")
+    return errores
 
 
 def filas_sin_evento(con: sqlite3.Connection, nombre: str, consulta: str, cubiertas: set) -> list[str]:
@@ -226,8 +310,14 @@ def claves_cubiertas(con: sqlite3.Connection, tipo: str, claves) -> set:
 def sin_evento(con: sqlite3.Connection) -> list[str]:
     """Filas que la cadena no protege: quedaron de una interrupción o se insertaron a mano.
     Solo informa; la base no se repara."""
-    cubiertas = claves_cubiertas(con, "cuenta_ingerida", lambda d: [(i,) for i in d["ids_nuevos"]])
-    return filas_sin_evento(con, "posts", "SELECT id FROM tweets_crudos ORDER BY id", cubiertas)
+    cubiertas, registradas, autores = posts_cubiertos(con), cuentas_registradas(con), autores_de_posts(con)
+    con_id = {(u,) for (u,) in con.execute("SELECT username FROM cuentas")
+              if "user_id" in registradas.get(u, {}) or u in autores}
+    return (filas_sin_evento(con, "posts", "SELECT id FROM tweets_crudos ORDER BY id", cubiertas)
+            + filas_sin_evento(con, "cuentas", "SELECT username FROM cuentas ORDER BY username",
+                               {(u,) for u in registradas})
+            + filas_sin_evento(con, "identificadores de cuentas", "SELECT username FROM cuentas "
+                               "WHERE user_id IS NOT NULL ORDER BY username", con_id))
 
 
 def visible(texto: str) -> str:
@@ -398,10 +488,17 @@ def leer_tope() -> float:
     return tope
 
 
-def sincronizar_cuentas(con: sqlite3.Connection, cuentas: dict[str, str]) -> None:
-    """Toda alta, retiro o cambio de razón respecto a la última corrida queda en la bitácora."""
+def sincronizar_cuentas(con: sqlite3.Connection, cuentas: dict[str, str]) -> dict[str, str]:
+    """Toda alta, retiro o cambio de razón respecto a la última corrida queda en la bitácora.
+    Si la tabla no coincide con la bitácora, de esa cuenta no se anota nada: un cambio hecho a
+    mano no debe quedar registrado como uno normal. Devuelve {username: problema}."""
     previas = {u: (r, a) for u, r, a in con.execute("SELECT username, razon, activa FROM cuentas")}
+    registradas = cuentas_registradas(con)
+    problemas = {u: f"{p}. No se ingiere; revisa la base con --verificar" for u in previas.keys() | registradas
+                 if (p := alteracion(previas.get(u), registradas.get(u)))}
     for usuario, razon in cuentas.items():
+        if usuario in problemas:
+            continue
         if usuario not in previas:
             con.execute("INSERT INTO cuentas (username, razon) VALUES (?, ?)", (usuario, razon))
             registrar(con, "cuenta_alta", username=usuario, razon=razon)
@@ -413,9 +510,10 @@ def sincronizar_cuentas(con: sqlite3.Connection, cuentas: dict[str, str]) -> Non
             registrar(con, "cuenta_razon_cambiada", username=usuario,
                       razon_anterior=previas[usuario][0], razon=razon)
     for usuario, (razon, activa) in previas.items():
-        if activa and usuario not in cuentas:
+        if activa and usuario not in cuentas and usuario not in problemas:
             con.execute("UPDATE cuentas SET activa = 0 WHERE username = ?", (usuario,))
             registrar(con, "cuenta_retirada", username=usuario, razon=razon)
+    return problemas
 
 
 # ---------------- Gasto ----------------
@@ -454,7 +552,7 @@ class ClienteX:
             except requests.RequestException as e:
                 if ultimo:
                     raise RuntimeError(f"error de red en {ruta}: {e}") from e
-                print(f"  Error de red ({e}); reintento en {2 ** intento} s.")
+                print(f"  Error de red ({visible(str(e))}); reintento en {2 ** intento} s.")
                 self.dormir(2 ** intento)
                 continue
             if r.status_code == 429 and not esperado_limite and not ultimo:
@@ -484,8 +582,10 @@ class ClienteX:
         cuerpo = self._get("/users/by", {"usernames": ",".join(usernames)},
                            len(usernames) * self.precio_usuario,
                            lambda c: len(c.get("data", [])) * self.precio_usuario)
-        ids = {u["username"].lower(): u["id"] for u in cuerpo.get("data", [])}
-        errores = {u: "X no la encontró o está suspendida" for u in usernames if u not in ids}
+        dados = {u["username"].lower(): u["id"] for u in cuerpo.get("data", [])}
+        ids = {u: dados[u] for u in usernames if id_valido(dados.get(u))}
+        errores = {u: "X devolvió un identificador no válido" if u in dados else
+                   "X no la encontró o está suspendida" for u in usernames if u not in ids}
         return ids, errores
 
     def posts(self, user_id: str, since_id: int | None, limite: int) -> list[dict]:
@@ -508,11 +608,24 @@ class ClienteX:
 
 
 # ---------------- Ingesta ----------------
+OTRO_ID = ("X da otro identificador ({}) para este nombre: puede ser otra persona. No se ingiere. Revisa la base "
+           "con --verificar; el README explica cómo volver a buscarla")
+
+
+def id_valido(valor) -> bool:
+    """X entrega los identificadores como texto; otra cosa quedaría mal anotada para siempre."""
+    return isinstance(valor, str) and re.fullmatch(r"[0-9]{1,20}", valor) is not None
+
+
 def ingerir_cuenta(con: sqlite3.Connection, x: ClienteX, username: str) -> int:
     user_id = con.execute("SELECT user_id FROM cuentas WHERE username = ?", (username,)).fetchone()[0]
     since_id = con.execute("SELECT MAX(id) FROM tweets_crudos WHERE user_id = ?", (user_id,)).fetchone()[0]
     nuevos = []
     for p in x.posts(user_id, since_id, MAX_POR_CUENTA):
+        if not id_valido(p["id"]):
+            raise ValueError("X entregó un post con un id no válido; no se guarda nada de esta cuenta")
+        if p.get("author_id") != user_id:
+            raise ValueError(f"X entregó el post {p['id']} de otro autor; no se guarda nada de esta cuenta")
         cur = con.execute("INSERT OR IGNORE INTO tweets_crudos VALUES (?, ?, ?, ?, ?, ?, ?)",
                           (int(p["id"]), user_id, username, p.get("created_at"), p.get("text", ""),
                            json.dumps(p, ensure_ascii=False, sort_keys=True), ahora()))
@@ -525,11 +638,24 @@ def ingerir_cuenta(con: sqlite3.Connection, x: ClienteX, username: str) -> int:
     return len(nuevos)
 
 
-def resolver_ids(con: sqlite3.Connection, x: ClienteX, usernames: list[str]) -> dict[str, str]:
-    """Busca en lote los user_id que faltan. Devuelve {username: error} de las que no se resolvieron."""
-    faltan = [u for u in usernames
-              if not con.execute("SELECT user_id FROM cuentas WHERE username = ?", (u,)).fetchone()[0]]
-    errores = {}
+def resolver_ids(con: sqlite3.Connection, x: ClienteX, usernames: list[str], errores: dict) -> None:
+    """Busca en lote los user_id que faltan o que nada respalda, y los anota en la bitácora.
+    Agrega a `errores` las cuentas que no se deben ingerir, aunque luego se alcance el tope."""
+    registradas, autores, faltan = cuentas_registradas(con), autores_de_posts(con), []
+    actuales = {u: con.execute("SELECT user_id FROM cuentas WHERE username = ?", (u,)).fetchone()[0]
+                for u in usernames}
+    for u, uid in actuales.items():
+        reg = registradas.get(u, {})
+        suyos = autores.get(u, set())
+        # antes de pagar nada; sin identificador se puede buscar, salvo que sus posts ya sean de varios
+        problema = problema_id(uid, reg, suyos) if uid or len(suyos) > 1 else None
+        if problema:
+            errores[u] = f"{problema}. No se ingiere; revisa la base con --verificar"
+        elif not uid or ("user_id" not in reg and u not in autores):
+            if reg.get("conflicto"):  # ya se pagó esa búsqueda
+                errores[u] = OTRO_ID.format(reg["conflicto"])
+            else:
+                faltan.append(u)
     for i in range(0, len(faltan), 100):  # X acepta hasta 100 usernames por llamada
         lote = faltan[i:i + 100]
         try:
@@ -539,26 +665,39 @@ def resolver_ids(con: sqlite3.Connection, x: ClienteX, usernames: list[str]) -> 
         except Exception as e:
             ids, no_encontradas = {}, {u: str(e) for u in lote}
         for u, uid in ids.items():
+            reg = registradas.get(u, {})
+            esperados = [(reg.get("user_id"), "bitacora"), (reg.get("esperado"), "conflicto_previo"),
+                         *((a, "posts") for a in autores.get(u, ())), (actuales[u], "tabla")]
+            choque = next(((e, origen) for e, origen in esperados if e and e != uid), None)
+            if choque:
+                registrar(con, "cuenta_conflicto", username=u, user_id_esperado=choque[0],
+                          origen_esperado=choque[1], user_id_recibido=uid)
+                errores[u] = OTRO_ID.format(uid)
+                continue
             con.execute("UPDATE cuentas SET user_id = ? WHERE username = ?", (uid, u))
-        con.commit()
+            registrar(con, "cuenta_resuelta", username=u, user_id=uid)  # hace commit de ambas cosas
         errores.update(no_encontradas)
-    return errores
+
+
+def anotar_error(con: sqlite3.Connection, resumen: dict, usuario: str, error: str) -> None:
+    error = visible(error)[:500]  # puede traer texto de X
+    resumen["errores"][usuario] = error
+    registrar(con, "cuenta_error", username=usuario, error=error)
+    print(f"@{visible(usuario)}: ERROR {error}")
 
 
 def correr(con: sqlite3.Connection, x: ClienteX, cuentas: dict[str, str], solo: str | None = None) -> dict:
-    sincronizar_cuentas(con, cuentas)
-    objetivo = [solo] if solo else list(cuentas)
+    sin_id = sincronizar_cuentas(con, cuentas)
+    objetivo = [u for u in ([solo] if solo else cuentas) if u not in sin_id]
     registrar(con, "corrida_inicio", cuentas=objetivo)
     resumen = {"nuevos": {}, "errores": {}, "tope": None}
     try:
-        sin_id = resolver_ids(con, x, objetivo)
+        resolver_ids(con, x, objetivo, sin_id)
     except TopeAlcanzado as e:
-        resumen["tope"], sin_id, objetivo = str(e), {}, []
+        resumen["tope"], objetivo = str(e), []
         print(f"Tope de gasto alcanzado, se detiene la corrida: {e}")
     for usuario, error in sin_id.items():
-        resumen["errores"][usuario] = error
-        registrar(con, "cuenta_error", username=usuario, error=error[:500])
-        print(f"@{usuario}: ERROR {error}")
+        anotar_error(con, resumen, usuario, error)
     for usuario in [u for u in objetivo if u not in sin_id]:
         try:
             resumen["nuevos"][usuario] = n = ingerir_cuenta(con, x, usuario)
@@ -569,9 +708,7 @@ def correr(con: sqlite3.Connection, x: ClienteX, cuentas: dict[str, str], solo: 
             break
         except Exception as e:  # una cuenta caída no tumba a las demás
             con.rollback()
-            resumen["errores"][usuario] = str(e)
-            registrar(con, "cuenta_error", username=usuario, error=str(e)[:500])
-            print(f"@{usuario}: ERROR {e}")
+            anotar_error(con, resumen, usuario, str(e))
     registrar(con, "corrida_fin", nuevos=resumen["nuevos"], errores=list(resumen["errores"]),
               tope=resumen["tope"], gastado_mes=round(gastado_este_mes(con), 6))
     return resumen

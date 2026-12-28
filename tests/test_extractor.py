@@ -395,7 +395,8 @@ class ExtractorTests(unittest.TestCase):
         self.insertar(post(1, "ETH a 4k"), post(2, "BTC sube"))
         extractor.extraer(self.con, self.modelo({"predicciones": [
             {"token": "ETH", "tipo": "precio_mayor", "referencia": 4000, "cita": "ETH a 4k"}]}, {"predicciones": []}))
-        propios = lambda: [a for a in extractor.sin_evento(self.con) if "posts" not in a.split(" sin ")[0]]
+        propios = lambda: [a for a in extractor.sin_evento(self.con)
+                           if a.split()[1] in ("extracciones", "predicciones")]
         self.assertEqual(propios(), [])
         self.con.execute("INSERT INTO extracciones SELECT 7, version, fecha, modelo, estado, detalle "
                          "FROM extracciones WHERE tweet_id = 1")

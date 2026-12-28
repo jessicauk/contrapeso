@@ -126,6 +126,29 @@ posts más recientes, nunca el historial completo.
 la bitácora, por una interrupción o porque se insertaron a mano. La cadena no
 las protege. El aviso no cambia el código de salida ni repara nada.
 
+El identificador de X de cada cuenta también queda en la bitácora. Si la
+tabla `cuentas` no coincide con ella, o X da otro identificador para el mismo
+nombre, esa cuenta no se ingiere. Las cuentas antiguas se comprueban con el
+autor de sus posts; si no tienen ninguno, se buscan otra vez en X (cuesta una
+búsqueda de usuario). En ellas hay un límite: si alguien borró a mano su
+identificador, no hay con qué compararlo y se acepta el que dé X.
+
+- **X da otro identificador:** no se repite la búsqueda hasta que retires la
+  cuenta de `cuentas.yaml`, corras la ingesta y la agregues de nuevo
+  (`cuentas.yaml` necesita al menos otra cuenta). Solo se acepta si X vuelve a
+  dar el esperado; si el nombre pasó a otra persona, déjala retirada. Si el
+  esperado salió de la tabla y era ese el alterado, vuelve a una copia de la
+  base anterior al conflicto.
+- **La tabla fue alterada:** `--verificar` muestra qué dice la tabla y qué
+  anotó la bitácora. El script no lo repara: vuelve a una copia íntegra de
+  `ingesta.db`. Mientras tanto, las demás cuentas se ingieren, pero cada
+  corrida termina con código 1.
+
+Antes de volver a una copia, conserva el archivo alterado. Lo posterior a la
+copia se pierde, y `--verificar` lo marcará como bitácora truncada si hay un
+ancla más reciente. El gasto en X de ese periodo también deja de contar para
+el tope: descuéntalo tú de `CONTRAPESO_TOPE_USD`.
+
 ### 5. Extraer predicciones
 
 ```sh
