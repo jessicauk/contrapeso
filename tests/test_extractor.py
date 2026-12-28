@@ -347,6 +347,50 @@ class ExtractorTests(unittest.TestCase):
         self.con.execute("UPDATE predicciones SET referencia = '9999'")
         self.assertTrue(extractor.verificar(self.con))
 
+    def test_verificar_detecta_extraccion_alterada_o_borrada(self):
+        self.insertar(post(1, "ETH a 4k"))
+        extractor.extraer(self.con, self.modelo({"predicciones": [
+            {"token": "ETH", "tipo": "precio_mayor", "referencia": 4000, "cita": "ETH a 4k"}]}))
+        self.con.execute("DROP TRIGGER extracciones_sin_update")
+        self.con.execute("DROP TRIGGER extracciones_sin_delete")
+        self.con.commit()
+        for cambio in ("UPDATE extracciones SET estado = 'rechazado'", "UPDATE extracciones SET modelo = 'otro'",
+                       "UPDATE extracciones SET fecha = ''", "UPDATE extracciones SET detalle = '{}'",
+                       "DELETE FROM extracciones"):
+            self.assertEqual(extractor.verificar(self.con), [])
+            self.con.execute(cambio)
+            self.assertTrue(any("la extracción del post 1" in e for e in extractor.verificar(self.con)), cambio)
+            self.con.rollback()
+
+    def test_agregar_una_columna_no_cambia_la_huella(self):
+        self.insertar(post(1, "hola"))
+        extractor.extraer(self.con, self.modelo({"predicciones": []}))
+        self.con.execute("ALTER TABLE extracciones ADD COLUMN nueva TEXT")
+        self.assertEqual(extractor.verificar(self.con), [])
+
+    def test_eventos_antiguos_se_comparan_con_lo_que_registraron(self):
+        detalle = {"motivos": [{"codigo": "B"}, {"codigo": "A"}, {"codigo": "A"}], "marcas": ["x"]}
+        digesto = extractor.digesto_predicciones(self.con, 1, 1)
+        for tweet_id, extra in ((1, {}), (2, {"motivos": ["A", "B"], "marcas": ["x"]})):
+            self.con.execute("INSERT INTO extracciones VALUES (?, 1, '', 'm', 'rechazado', ?)",
+                             (tweet_id, json.dumps(detalle)))
+            ingesta.registrar(self.con, "extraccion", tweet_id=tweet_id, version=1, estado="rechazado",
+                              predicciones=0, digesto=digesto, **extra)
+        self.assertEqual(extractor.verificar(self.con), [])
+        self.con.execute("DROP TRIGGER extracciones_sin_update")
+        self.con.execute("UPDATE extracciones SET estado = 'aislado' WHERE tweet_id = 1")
+        self.con.execute("UPDATE extracciones SET detalle = '{}' WHERE tweet_id = 2")
+        self.assertEqual(len(extractor.verificar(self.con)), 2)
+
+    def test_un_evento_de_extraccion_ilegible_se_informa(self):
+        self.insertar(post(1, "hola"))
+        extractor.extraer(self.con, self.modelo({"predicciones": []}))
+        self.con.execute("DROP TRIGGER eventos_sin_update")
+        for datos in ("no es json", "{}"):
+            self.con.execute("UPDATE eventos SET datos = ? WHERE tipo = 'extraccion'", (datos,))
+            self.assertTrue(any("ilegibles" in e for e in extractor.verificar(self.con)))
+            extractor.sin_evento(self.con)
+
     def test_avisa_de_extracciones_y_predicciones_sin_evento(self):
         self.insertar(post(1, "ETH a 4k"), post(2, "BTC sube"))
         extractor.extraer(self.con, self.modelo({"predicciones": [

@@ -6,7 +6,7 @@ Uso:
     python extractor.py --fuentes    # solo regenera fuentes/x-*.md (sin LLM, sin costo)
     python extractor.py --listar     # muestra las predicciones extraídas
     python extractor.py --marcados   # posts que el modelo marcó como instrucciones a una IA
-    python extractor.py --verificar  # cadena de hashes + integridad de las predicciones
+    python extractor.py --verificar  # cadena de hashes + integridad de las extracciones y predicciones
 
 Qué hace:
     1. Por cada post pendiente pide al modelo las predicciones VERIFICABLES que contiene,
@@ -211,18 +211,54 @@ def digesto_predicciones(con: sqlite3.Connection, tweet_id: int, version: int) -
     return hashlib.sha256(json.dumps(filas, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
+def fila_extraccion(con: sqlite3.Connection, tweet_id: int, version: int) -> tuple | None:
+    # columnas fijas: su orden forma parte de la huella guardada en los eventos, no lo cambies
+    return con.execute("SELECT tweet_id, version, fecha, modelo, estado, detalle FROM extracciones "
+                       "WHERE tweet_id = ? AND version = ?", (tweet_id, version)).fetchone()
+
+
+def digesto_extraccion(con: sqlite3.Connection, tweet_id: int, version: int) -> str:
+    fila = fila_extraccion(con, tweet_id, version)
+    return hashlib.sha256(json.dumps(fila, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def extraccion_intacta(con: sqlite3.Connection, d: dict) -> bool:
+    """Compara la fila con su evento. Los eventos anteriores a digesto_extraccion solo
+    permiten comparar lo que registraron: estado y, si los tienen, motivos y marcas."""
+    fila = fila_extraccion(con, d["tweet_id"], d["version"])
+    if fila is None:
+        return False
+    if "digesto_extraccion" in d:
+        return digesto_extraccion(con, d["tweet_id"], d["version"]) == d["digesto_extraccion"]
+    if fila[4] != d["estado"]:
+        return False
+    if "motivos" not in d:
+        return True
+    try:
+        detalle = json.loads(fila[5])
+        return (sorted({m["codigo"] for m in detalle["motivos"]}) == d["motivos"]
+                and detalle["marcas"] == d["marcas"])
+    except ingesta.ILEGIBLE:
+        return False
+
+
 def verificar(con: sqlite3.Connection) -> list[str]:
-    errores = ingesta.verificar(con)
-    for n, datos in con.execute("SELECT n, datos FROM eventos WHERE tipo = 'extraccion' ORDER BY n"):
-        d = json.loads(datos)
+    def predicciones(d):
         if digesto_predicciones(con, d["tweet_id"], d["version"]) != d["digesto"]:
-            errores.append(f"evento {n}: las predicciones del post {d['tweet_id']} fueron alteradas")
+            return f"las predicciones del post {d['tweet_id']} fueron alteradas"
+
+    def extraccion(d):
+        if not extraccion_intacta(con, d):
+            return f"la extracción del post {d['tweet_id']} fue alterada o borrada"
+    errores = ingesta.verificar(con)
+    for revisar in (predicciones, extraccion):
+        errores += [e for e in ingesta.revisar_eventos(con, "extraccion", revisar) if e not in errores]
     return errores
 
 
 def sin_evento(con: sqlite3.Connection) -> list[str]:
     """Como ingesta.sin_evento(), más extracciones y predicciones. Solo informa."""
-    cubiertas = {(d["tweet_id"], d["version"]) for d in ingesta.datos_eventos(con, "extraccion")}
+    cubiertas = ingesta.claves_cubiertas(con, "extraccion", lambda d: [(d["tweet_id"], d["version"])])
     avisos = ingesta.sin_evento(con)
     for tabla in ("extracciones", "predicciones"):
         avisos += ingesta.filas_sin_evento(
@@ -515,7 +551,8 @@ def guardar_extraccion(con, tweet_id: int, username: str, fecha_post: date, esta
     # sin commit aquí: lo hace registrar(), y así las filas y su evento entran juntos o no entran
     ingesta.registrar(con, "extraccion", tweet_id=tweet_id, version=VERSION, estado=estado,
                       motivos=sorted({m["codigo"] for m in errores}), marcas=list(marcas),
-                      predicciones=len(validas), digesto=digesto_predicciones(con, tweet_id, VERSION))
+                      predicciones=len(validas), digesto=digesto_predicciones(con, tweet_id, VERSION),
+                      digesto_extraccion=digesto_extraccion(con, tweet_id, VERSION))
     return estado
 
 
@@ -633,12 +670,7 @@ def main(argv=None) -> int:
     con = conectar()
     try:
         if args.verificar:
-            errores = verificar(con)
-            if errores:
-                print("La base NO es íntegra:\n  - " + "\n  - ".join(errores))
-                return 1
-            ingesta.imprimir_avisos(sin_evento(con), "Cadena y predicciones íntegras.")
-            return 0
+            return ingesta.informar(con, verificar, sin_evento, "Cadena, extracciones y predicciones íntegras.")
         if args.listar:
             listar(con)
             return 0

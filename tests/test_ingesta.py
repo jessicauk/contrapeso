@@ -163,6 +163,54 @@ class IngestaTests(unittest.TestCase):
         self.con.execute("UPDATE eventos SET datos = '{\"usd\": 0}' WHERE n = 3")
         self.assertTrue(any("alterado" in e for e in ingesta.verificar(self.con)))
 
+    def test_un_evento_ilegible_se_informa_y_no_detiene_la_revision(self):
+        ingesta.correr(self.con, self.cliente(), self.cuentas)
+        ingesta.anclar(self.con, ejecutar=lambda *a, **k: SimpleNamespace(returncode=1, stderr="", stdout=""))
+        self.con.execute("DROP TRIGGER eventos_sin_update")
+        for tipo in ("cuenta_ingerida", "ancla"):
+            n, original = self.con.execute("SELECT n, datos FROM eventos WHERE tipo = ? ORDER BY n", (tipo,)).fetchone()
+            for datos in ("no es json", "[]", "{}", '{"ids_nuevos": 5, "archivo": 5}',
+                          '{"ids_nuevos": [[1]], "archivo": [], "digesto": "", "username": ""}', b"\xff",
+                          "[" * 200_000):
+                self.con.execute("UPDATE eventos SET datos = ? WHERE n = ?", (datos, n))
+                errores = ingesta.verificar(self.con)
+                self.assertIn(f"evento {n}: su contenido fue alterado", errores, datos)
+                self.assertIn(f"evento {n}: sus datos son ilegibles", errores, datos)
+                ingesta.sin_evento(self.con)  # tampoco falla
+            self.con.execute("UPDATE eventos SET datos = ? WHERE n = ?", (original, n))
+        self.assertEqual(ingesta.verificar(self.con), [])
+
+    def test_verificar_muestra_errores_y_avisos(self):
+        ruta = Path(self.tmp.name) / "t.db"
+        ingesta.correr(self.con, self.cliente(), self.cuentas)
+        self.con.execute("INSERT INTO tweets_crudos VALUES (999, '1', 'ana', NULL, 'x', '{}', '')")
+        self.con.execute("DROP TRIGGER eventos_sin_update")
+        self.con.execute("UPDATE eventos SET datos = 'x' WHERE n = 1")
+        self.con.commit()
+        salida = io.StringIO()
+        with patch.object(ingesta, "conectar", lambda: conectar(ruta)), redirect_stdout(salida):
+            self.assertEqual(ingesta.main(["--verificar"]), 1)
+        texto = salida.getvalue()
+        self.assertLess(texto.index("NO es íntegra"), texto.index("Aviso: 1 posts"))
+        self.assertNotIn("está íntegro", texto)
+
+    def test_informar_no_afirma_integridad_si_no_puede_terminar(self):
+        ingesta.correr(self.con, self.cliente(), self.cuentas)
+        self.con.execute("DROP TRIGGER eventos_sin_update")
+        self.con.execute("UPDATE eventos SET datos = CAST(x'ff' AS TEXT) WHERE n = 2")  # UTF-8 inválido
+        salida = io.StringIO()
+        with redirect_stdout(salida):
+            self.assertEqual(ingesta.informar(self.con, ingesta.verificar, ingesta.sin_evento, "TODO BIEN"), 1)
+        self.assertIn("No se pudo completar la verificación", salida.getvalue())
+        self.assertNotIn("TODO BIEN", salida.getvalue())
+
+    def test_informar_no_imprime_secuencias_de_terminal(self):
+        salida = io.StringIO()
+        with redirect_stdout(salida):
+            codigo = ingesta.informar(self.con, lambda c: ["@ana\x1b[2J\ud800"], lambda c: [], "")
+        self.assertEqual(codigo, 1)
+        self.assertIn("@ana\\x1b[2J\\ud800", salida.getvalue())
+
     def test_verificar_detecta_post_alterado(self):
         ingesta.correr(self.con, self.cliente(), self.cuentas)
         self.con.execute("DROP TRIGGER tweets_sin_update")

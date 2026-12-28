@@ -133,7 +133,7 @@ python extractor.py              # procesa los posts pendientes y escribe fuente
 python extractor.py --fuentes    # solo regenera fuentes/x-*.md (sin LLM)
 python extractor.py --listar     # predicciones extraídas
 python extractor.py --marcados   # posts que el modelo marcó como instrucciones a una IA
-python extractor.py --verificar  # integridad de la cadena y de las predicciones
+python extractor.py --verificar  # integridad de la cadena, las extracciones y las predicciones
 ```
 
 Cada predicción se valida en código: la cita debe ser literal e incluir el

@@ -178,17 +178,15 @@ def digesto_resultado(con: sqlite3.Connection, prediccion_id: int) -> str:
 
 
 def verificar(con: sqlite3.Connection) -> list[str]:
-    errores = extractor.verificar(con)
-    for n, datos in con.execute("SELECT n, datos FROM eventos WHERE tipo = 'resultado' ORDER BY n"):
-        d = json.loads(datos)
+    def resultado(d):
         if digesto_resultado(con, d["prediccion_id"]) != d["digesto"]:
-            errores.append(f"evento {n}: el resultado de la predicción {d['prediccion_id']} fue alterado")
-    return errores
+            return f"el resultado de la predicción {d['prediccion_id']} fue alterado"
+    return extractor.verificar(con) + ingesta.revisar_eventos(con, "resultado", resultado)
 
 
 def sin_evento(con: sqlite3.Connection) -> list[str]:
     """Como extractor.sin_evento(), más los resultados. Solo informa."""
-    cubiertas = {(d["prediccion_id"],) for d in ingesta.datos_eventos(con, "resultado")}
+    cubiertas = ingesta.claves_cubiertas(con, "resultado", lambda d: [(d["prediccion_id"],)])
     return extractor.sin_evento(con) + ingesta.filas_sin_evento(
         con, "resultados", "SELECT prediccion_id FROM resultados ORDER BY prediccion_id", cubiertas)
 
@@ -303,12 +301,7 @@ def main(argv=None) -> int:
     con = conectar()
     try:
         if args.verificar:
-            errores = verificar(con)
-            if errores:
-                print("La base NO es íntegra:\n  - " + "\n  - ".join(errores))
-                return 1
-            ingesta.imprimir_avisos(sin_evento(con), "Cadena, predicciones y resultados íntegros.")
-            return 0
+            return ingesta.informar(con, verificar, sin_evento, "Cadena, extracciones, predicciones y resultados íntegros.")
         if args.historial:
             imprimir_historial(con)
             return 0

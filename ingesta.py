@@ -136,6 +136,25 @@ def digesto_tweets(con: sqlite3.Connection, ids: list[int]) -> str:
     return h.hexdigest()
 
 
+# Lo que puede fallar al leer un evento alterado: JSON inválido, campos que faltan o de otro tipo
+ILEGIBLE = (ValueError, KeyError, TypeError, OverflowError, RecursionError, OSError,
+            sqlite3.InterfaceError, sqlite3.ProgrammingError)
+
+
+def revisar_eventos(con: sqlite3.Connection, tipo: str, revisar) -> list[str]:
+    """Aplica revisar(datos) a cada evento del tipo; devuelve el problema o None.
+    Un evento ilegible se informa y no detiene la revisión de los demás."""
+    errores = []
+    for n, datos in con.execute("SELECT n, datos FROM eventos WHERE tipo = ? ORDER BY n", (tipo,)).fetchall():
+        try:
+            problema = revisar(json.loads(datos))
+        except ILEGIBLE:
+            problema = "sus datos son ilegibles"
+        if problema:
+            errores.append(f"evento {n}: {problema}")
+    return errores
+
+
 def verificar(con: sqlite3.Connection) -> list[str]:
     errores, prev, esperado = [], GENESIS, 1
     for n, fecha, tipo, datos, hash_prev, h in con.execute("SELECT * FROM eventos ORDER BY n"):
@@ -143,14 +162,18 @@ def verificar(con: sqlite3.Connection) -> list[str]:
             errores.append(f"evento {n}: falta el evento {esperado}")
         if hash_prev != prev:
             errores.append(f"evento {n}: hash_prev no coincide con el evento anterior")
-        if calcular_hash(n, fecha, tipo, datos, hash_prev) != h:
+        try:
+            intacto = calcular_hash(n, fecha, tipo, datos, hash_prev) == h
+        except TypeError:  # un valor binario en lugar de texto
+            intacto = False
+        if not intacto:
             errores.append(f"evento {n}: su contenido fue alterado")
-        if tipo == "cuenta_ingerida":
-            d = json.loads(datos)
-            if digesto_tweets(con, d["ids_nuevos"]) != d["digesto"]:
-                errores.append(f"evento {n}: los posts de @{d['username']} fueron alterados")
         prev, esperado = h, n + 1
-    return errores + verificar_anclas(con)
+
+    def posts(d):
+        if digesto_tweets(con, d["ids_nuevos"]) != d["digesto"]:
+            return f"los posts de @{d['username']} fueron alterados"
+    return errores + revisar_eventos(con, "cuenta_ingerida", posts) + verificar_anclas(con)
 
 
 def filas_sin_evento(con: sqlite3.Connection, nombre: str, consulta: str, cubiertas: set) -> list[str]:
@@ -162,22 +185,44 @@ def filas_sin_evento(con: sqlite3.Connection, nombre: str, consulta: str, cubier
     return [f"{len(faltan)} {nombre} sin su evento en la bitácora ({muestra})"]
 
 
-def datos_eventos(con: sqlite3.Connection, tipo: str) -> list[dict]:
-    return [json.loads(d) for (d,) in con.execute("SELECT datos FROM eventos WHERE tipo = ?", (tipo,))]
+def claves_cubiertas(con: sqlite3.Connection, tipo: str, claves) -> set:
+    """Filas que citan los eventos del tipo. Los ilegibles no cubren nada: verificar() los informa."""
+    cubiertas = set()
+    for (datos,) in con.execute("SELECT datos FROM eventos WHERE tipo = ?", (tipo,)):
+        try:
+            cubiertas.update(claves(json.loads(datos)))
+        except ILEGIBLE:
+            continue
+    return cubiertas
 
 
 def sin_evento(con: sqlite3.Connection) -> list[str]:
     """Filas que la cadena no protege: quedaron de una interrupción o se insertaron a mano.
     Solo informa; la base no se repara."""
-    cubiertas = {(i,) for d in datos_eventos(con, "cuenta_ingerida") for i in d["ids_nuevos"]}
+    cubiertas = claves_cubiertas(con, "cuenta_ingerida", lambda d: [(i,) for i in d["ids_nuevos"]])
     return filas_sin_evento(con, "posts", "SELECT id FROM tweets_crudos ORDER BY id", cubiertas)
 
 
-def imprimir_avisos(avisos: list[str], integra: str) -> None:
-    """Sin avisos, el mensaje de éxito; con ellos, no se afirma que todo esté íntegro."""
-    print("Lo registrado en la bitácora está íntegro, pero hay filas fuera de ella." if avisos else integra)
+def visible(texto: str) -> str:
+    """Escapa los caracteres de control: un dato alterado no debe borrar el informe de la pantalla."""
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in texto)
+
+
+def informar(con: sqlite3.Connection, verificar, sin_evento, integra: str) -> int:
+    """Imprime errores y luego avisos. Devuelve el código de salida: 1 solo si hay errores."""
+    try:
+        errores = verificar(con)
+        if errores:
+            print("La base NO es íntegra:\n  - " + "\n  - ".join(map(visible, errores)))
+        avisos = sin_evento(con)
+    except Exception as e:  # p. ej. texto con codificación inválida: nunca se da por íntegra
+        print(f"No se pudo completar la verificación, así que la base no se da por íntegra: {visible(str(e))}")
+        return 1
+    if not errores:  # con avisos no se afirma que todo esté íntegro
+        print("Lo registrado en la bitácora está íntegro, pero hay filas fuera de ella." if avisos else integra)
     for a in avisos:
-        print(f"Aviso: {a}. La cadena no puede probar que no se alteraron.")
+        print(f"Aviso: {visible(a)}. La cadena no puede probar que no se alteraron.")
+    return 1 if errores else 0
 
 
 # ---------------- Anclaje externo ----------------
@@ -245,10 +290,11 @@ def verificar_anclas(con: sqlite3.Connection) -> list[str]:
             errores.append(f"{ruta.name}: el evento {n} ya no existe (bitácora truncada)")
         elif fila[0] != h:
             errores.append(f"{ruta.name}: el hash del evento {n} cambió (bitácora reescrita)")
-    for n, datos in con.execute("SELECT n, datos FROM eventos WHERE tipo = 'ancla'"):
-        if not (carpeta / json.loads(datos)["archivo"]).exists():
-            errores.append(f"evento {n}: falta el archivo {json.loads(datos)['archivo']} en anclas/")
-    return errores
+
+    def archivo(d):
+        if not (carpeta / d["archivo"]).exists():
+            return f"falta el archivo {d['archivo']} en anclas/"
+    return errores + revisar_eventos(con, "ancla", archivo)
 
 
 def estado_sellos(con: sqlite3.Connection, ejecutar=subprocess.run) -> list[str]:
@@ -514,12 +560,9 @@ def main(argv=None) -> int:
     con = conectar()
     try:
         if args.verificar:
-            errores = verificar(con)
             total = con.execute("SELECT COUNT(*) FROM eventos").fetchone()[0]
-            if errores:
-                print("La cadena NO es íntegra:\n  - " + "\n  - ".join(errores))
+            if informar(con, verificar, sin_evento, f"Cadena íntegra: {total} eventos verificados."):
                 return 1
-            imprimir_avisos(sin_evento(con), f"Cadena íntegra: {total} eventos verificados.")
             for linea in estado_sellos(con) or ["Sin anclas todavía (corre --anclar)."]:
                 print(f"  · {linea}")
             return 0

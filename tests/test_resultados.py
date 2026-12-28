@@ -137,6 +137,15 @@ class ResultadosTests(unittest.TestCase):
         self.assertEqual(self.resolver(precios)["resueltas"], 1)  # sigue pendiente y se resuelve después
         self.assertEqual(resultados.verificar(self.con), [])
 
+    def test_un_evento_de_resultado_ilegible_se_informa(self):
+        self.prediccion("ETH", "precio_mayor", 1)
+        self.resolver({"ETH": serie(*[(2, 1, 2)] * 4)})
+        self.con.execute("DROP TRIGGER eventos_sin_update")
+        for datos in ("no es json", "{}"):
+            self.con.execute("UPDATE eventos SET datos = ? WHERE tipo = 'resultado'", (datos,))
+            self.assertTrue(any("ilegibles" in e for e in resultados.verificar(self.con)))
+            resultados.sin_evento(self.con)
+
     def test_avisa_de_resultados_sin_evento(self):
         self.prediccion("ETH", "precio_mayor", 1)
         self.resolver({"ETH": serie(*[(2, 1, 2)] * 4)})
