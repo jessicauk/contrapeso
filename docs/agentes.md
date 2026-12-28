@@ -26,7 +26,7 @@ Cada agente puede usar su propio modelo (ver
 No usa CrewAI: hace una sola llamada al modelo por post, con temperatura 0.
 Lee los posts de `tweets_crudos` y extrae predicciones verificables, que se
 validan con Pydantic y reglas explícitas: el post debe mencionar el activo,
-no se aceptan stops ni entradas como predicciones y el plazo no puede pasar
-de 365 días. Después genera los `fuentes/x-*.md` que usa el investigador.
+la cita debe incluir el precio objetivo, no se aceptan stops ni entradas
+como predicciones y el plazo no puede pasar de 365 días. Después genera los `fuentes/x-*.md` que usa el investigador.
 
 `ingesta.py`, `resultados.py` y `bitacora.py` no usan ningún modelo.

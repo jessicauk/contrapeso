@@ -2,6 +2,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
 from datetime import date
 from pathlib import Path
@@ -142,6 +143,78 @@ class ExtractorTests(unittest.TestCase):
             validas, errores = extractor.validar(salida, "BTC se ve raro hoy", date(2026, 10, 10))
             self.assertEqual(validas, [], ascii(cita))
             self.assertEqual([e["codigo"] for e in errores], ["CITA_NO_LITERAL"], ascii(cita))
+
+    def codigos(self, texto, referencia, cita, token="BTC", tipo="precio_mayor"):
+        salida = extractor.SalidaLLM(predicciones=[
+            {"token": token, "tipo": tipo, "referencia": referencia, "cita": cita}])
+        validas, errores = extractor.validar(salida, texto, date(2026, 10, 10))
+        self.assertEqual(len(validas), 0 if errores else 1)
+        return [e["codigo"] for e in errores]
+
+    def test_cita_de_solo_puntuacion_se_rechaza(self):
+        for cita in ("…", "...", "!!!", "👇👇👇"):
+            self.assertEqual(self.codigos(f"BTC le gana a ETH {cita}", "ETH", cita, tipo="supera_a"),
+                             ["CITA_NO_LITERAL"], cita)
+
+    def test_precio_no_finito_se_rechaza(self):
+        for precio in ("inf", "nan", "1e999", float("inf")):
+            self.assertEqual(self.codigos("BTC a la luna", precio, "BTC a la luna"),
+                             ["REFERENCIA_INVALIDA"], precio)
+
+    def test_el_precio_debe_estar_en_la_cita(self):
+        for texto, precio, cita in (
+                ("BTC se ve bien. Objetivo 90k", 90000, "BTC se ve bien"),
+                ("BTC a 100k", 10000, "BTC a 100k"),
+                ("BTC a 100k", 10, "BTC a 10"),  # la cita corta el número
+                ("ETH y BTC a 4k", 4, "BTC a 4"),
+                ("BTC sube 90% este mes", 90, "BTC sube 90%"),
+                ("BTC sube 75 % este mes", 75, "BTC sube 75 %"),
+                ("BTC en 30d vuela", 30, "BTC en 30d vuela"),
+                ("BTC sube 50-75% este mes", 50, "BTC sube 50-75%"),
+                ("BTC vuela en 7-10d", 7, "BTC vuela en 7-10d"),
+                ("BTC a 61.000", 61, "BTC a 61.000"),
+                ("ETH y BTC a 3500-4k", 3.5e6, "BTC a 3500-4k")):
+            self.assertEqual(self.codigos(texto, precio, cita), ["PRECIO_NO_CITADO"], texto)
+
+    def test_formas_de_escribir_el_precio(self):
+        for escrito, precio in (("4k", 4000), ("$4K", 4000), ("61,000", 61000), ("61.000", 61000),
+                                ("61.5k", 61500), ("3,5", 3.5), ("0.125", 0.125), ("0,125", 0.125),
+                                ("100 mil", 100000), ("1 millón", 1e6), ("1.5M", 1.5e6), ("4000usd", 4000),
+                                ("100-120k", 100000), ("100-120k", 120000), ("100k!", 100000),
+                                ("$2.345", 2.345), ("$2.345", 2345), ("1,250", 1.25), ("1,250", 1250),
+                                ("3500-4k", 3500), ("3500-4k", 4000), ("120-100k", 120000),
+                                ("100k - 30% más", 100000), ("100k - 7d", 100000), ("100000 - 30%", 100000),
+                                ("usd100k", 100000), ("USD 100k", 100000), ("100kUSD", 100000)):
+            texto = f"BTC a {escrito} este mes"
+            self.assertEqual(self.codigos(texto, precio, texto), [], escrito)
+
+    def test_recortar_la_cita_no_oculta_un_stop(self):
+        for texto, cita in (("BTC se ve raro, stop loss 90k", "90k"),
+                            ("BTC se ve raro, stop loss 90 mil", "90 mil"),
+                            ("BTC se ve raro, entrada 90-92k", "90-92k"),
+                            ("BTC se ve raro, entrada 92-90k", "92-90k"),
+                            ("BTC se ve raro, stop loss usd90k", "usd90k"),
+                            ("BTC se ve raro, stop en usd 90k", "90k"),
+                            ("BTC se ve raro, stop loss 90k - 5%", "90k")):
+            self.assertEqual(self.codigos(texto, 90000, cita), ["NIVEL_OPERATIVO"], texto)
+        # el mismo número también aparece como objetivo: no es solo un stop
+        self.assertEqual(self.codigos("BTC a 90k. Luego subo el stop a 90k", 90000, "BTC a 90k"), [])
+
+    def test_un_stop_con_decimales_ambiguos_no_se_cuela(self):
+        for precio in (2.345, 2345):
+            self.assertEqual(self.codigos("BTC raro, stop loss 2.345", precio, "2.345"), ["NIVEL_OPERATIVO"])
+
+    def test_stop_con_signos_delante_del_precio(self):
+        for texto in ("stop: 90k", "SL @ $90k", "stop en: 90k", "stop loss at $ 90k"):
+            self.assertEqual(extractor.niveles_operativos(texto), [90000], texto)
+
+    def test_un_post_hostil_no_cuelga_las_reglas(self):
+        casos = [f"BTC a 100k stop{c * n}x" for c, n in ((":", 200), ("@", 200), (":@", 100), (" a", 200))]
+        casos += [f"BTC a 100k {c * 5000}x" for c in ("stop ", "stop:", "1-", "1,", "1 ", "9", "usd", "mil ")]
+        for texto in casos:
+            inicio = time.perf_counter()
+            self.codigos(texto, 100000, "BTC a 100k")
+            self.assertLess(time.perf_counter() - inicio, 0.5, texto[:30])
 
     def test_cita_con_menor_que_no_se_rechaza(self):
         texto = "BTC < ATH, llega a 100k este mes"

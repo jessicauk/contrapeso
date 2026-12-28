@@ -128,11 +128,11 @@ python extractor.py --marcados   # posts que el modelo marcó como instrucciones
 python extractor.py --verificar  # integridad de la cadena y de las predicciones
 ```
 
-Cada predicción se valida en código: la cita debe ser literal, el activo
-debe aparecer en el post, y los stops y entradas no cuentan como
-predicciones (`NIVEL_OPERATIVO`). Las que fallan se rechazan con un código
-de motivo. Los posts con frases conocidas para dar órdenes a una IA se aíslan
-antes de llegar al modelo y tampoco se escriben en `fuentes/`. Es un filtro
+Cada predicción se valida en código: la cita debe ser literal e incluir el
+precio objetivo, el activo debe aparecer en el post, y los stops y entradas
+no cuentan como predicciones (`NIVEL_OPERATIVO`). Las que fallan se rechazan
+con un código de motivo. Los posts con frases conocidas para dar órdenes a
+una IA se aíslan antes de llegar al modelo y tampoco se escriben en `fuentes/`. Es un filtro
 parcial: solo reconoce frases en español e inglés, y no detecta letras
 imitadas con otros alfabetos.
 
