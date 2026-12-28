@@ -30,7 +30,7 @@ from crewai import Agent, Task, Crew, Process
 from crewai.tools import tool
 
 from ficha import CARPETA as FICHAS
-from llm import crewai_llm, provider, settings, sin_cobro
+from llm import crewai_llm, limites_llamada, provider, razona, settings, sin_cobro
 from texto import delimitar
 
 BASE = Path(__file__).parent
@@ -41,8 +41,10 @@ MAX_ITER = 5                  # I. vueltas máximas del ciclo por agente
 MAX_REINTENTOS_ERROR = 1      # I. reintentos por agente si su ejecución falla
 MAX_RECHAZOS = 2              # I. veces que el auditor puede devolver el análisis
 MAX_SEGUNDOS = 180            # I. tiempo máximo por agente
+MAX_SEGUNDOS_RAZONA = 1800    # I. el mismo, si algún modelo razona (el director espera al investigador)
+MAX_ESPERA = 180              # L. segundos por llamada (si el modelo razona, los de llm.py)
 MAX_RPM = 10                  # L. llamadas por minuto (freno de ráfagas)
-MAX_TOKENS = 1200             # L. tope de salida por llamada al modelo
+MAX_TOKENS = 1200             # L. tope de salida por llamada (si el modelo razona, el de llm.py)
 MAX_COSTO_MES_USD = 5.00      # L. techo de gasto mensual
 CHARS_POR_TOKEN = 2           # L. estimación pesimista de tokens de entrada para el peor caso
 AGENTES = ("DIRECTOR", "INVESTIGADOR", "AUDITOR")
@@ -161,7 +163,7 @@ class Presupuesto:
                 total[agente] = total.get(agente, 0.0) + peor
         return total
 
-    def vigilar(self, llm, tarifa: tuple[float, float], agente: str):
+    def vigilar(self, llm, tarifa: tuple[float, float], agente: str, max_tokens: int = MAX_TOKENS):
         """Envuelve call y acall de este LLM: ninguna llamada sale sin pasar por la revisión."""
         ent, sal = tarifa
         call, acall = llm.call, llm.acall
@@ -183,7 +185,7 @@ class Presupuesto:
         def peor_caso(messages, tools=None, *args, response_model=None, **kwargs) -> float:
             esquema = response_model.model_json_schema() if response_model else None
             chars = len(json.dumps([messages, tools, esquema], ensure_ascii=False, default=str))
-            peor = (chars / CHARS_POR_TOKEN * ent + MAX_TOKENS * sal) / 1e6
+            peor = (chars / CHARS_POR_TOKEN * ent + max_tokens * sal) / 1e6
             return peor * 2 if response_model else peor  # CrewAI repite la petición si no hay parsed
 
         # Si la llamada falla, la reserva solo se devuelve cuando consta que no se cobró.
@@ -315,7 +317,9 @@ def main(ficha_id: str):
     presupuesto = Presupuesto(gastado)  # L. y se revisa otra vez antes de cada llamada
 
     def modelo(agente):
-        return presupuesto.vigilar(crewai_llm(agente, max_tokens=MAX_TOKENS), tarifas[agente], agente)
+        tope, espera = limites_llamada(agente, MAX_TOKENS, MAX_ESPERA)
+        return presupuesto.vigilar(crewai_llm(agente, max_tokens=tope, timeout=espera), tarifas[agente],
+                                   agente, tope)
 
     LOG.mkdir(exist_ok=True)
     sello = f"{ficha_id}-{datetime.now():%Y%m%d-%H%M%S}"
@@ -324,8 +328,9 @@ def main(ficha_id: str):
     def evento(nombre, **datos):
         registrar_evento(eventos, nombre, **datos)
 
+    segundos = MAX_SEGUNDOS_RAZONA if any(razona(settings(a)) for a in AGENTES) else MAX_SEGUNDOS
     limites = dict(max_iter=MAX_ITER, max_retry_limit=MAX_REINTENTOS_ERROR,
-                   max_execution_time=MAX_SEGUNDOS, max_rpm=MAX_RPM)
+                   max_execution_time=segundos, max_rpm=MAX_RPM)
     # A. roles fijos y backstory mínimo; nada de lo que escribas en tu tesis puede cambiarlos
     investigador = Agent(
         role="Investigador de contraargumentos",
@@ -354,7 +359,8 @@ def main(ficha_id: str):
     )
     agentes = {"DIRECTOR": director, "INVESTIGADOR": investigador, "AUDITOR": auditor}
     evento("inicio", ficha=ficha_id, modelos={a.lower(): ag.llm.model for a, ag in agentes.items()},
-           limites=dict(limites, max_rechazos=MAX_RECHAZOS, max_tokens=MAX_TOKENS))
+           limites=dict(limites, max_rechazos=MAX_RECHAZOS,
+                        max_tokens={a.lower(): limites_llamada(a, MAX_TOKENS, 0)[0] for a in AGENTES}))
 
     tesis = {k: ficha[k] for k in ("token", "accion", "tesis", "catalizadores", "invalidacion")}
     tarea = Task(

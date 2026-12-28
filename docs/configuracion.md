@@ -11,7 +11,7 @@ LLM_PROVIDER=kimi
 MOONSHOT_API_KEY=REEMPLAZA_CON_TU_CLAVE_REAL
 KIMI_BASE_URL=https://api.moonshot.ai/v1
 KIMI_MODEL=kimi-k3
-KIMI_THINKING=disabled
+KIMI_ESFUERZO=low
 ```
 
 Kimi requiere conexión, una clave de su plataforma y saldo para el modelo
@@ -21,7 +21,15 @@ al modelo local: `LLM_PROVIDER=ollama`.
 `KIMI_BASE_URL` y `OLLAMA_BASE_URL` deben usar `https://`; `http://` solo se
 admite hacia `localhost`. Con otra URL el script se niega a correr.
 
-`KIMI_THINKING` activa (`enabled`) o desactiva (`disabled`) el
+`kimi-k3` siempre razona. `KIMI_ESFUERZO` regula cuánto: `low`
+(predeterminado), `high` o `max`; por agente, `<AGENTE>_KIMI_ESFUERZO`. Como
+el razonamiento cuenta dentro del límite de salida y se cobra, cada llamada
+admite hasta 16 000 tokens y 10 minutos. El techo mensual reserva ese peor
+caso antes de llamar, así que la corrida puede detenerse antes de gastar los
+5 USD.
+
+En los demás modelos de Kimi, como `kimi-k2.6`, `KIMI_THINKING` activa
+(`enabled`) o desactiva (`disabled`) el
 razonamiento. Esos tokens cuentan dentro de `max_tokens` y del costo, y
 pueden agotar el límite antes de la respuesta. Se puede fijar por agente
 con `<AGENTE>_KIMI_THINKING`. Cualquier otro valor detiene la ejecución.

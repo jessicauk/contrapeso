@@ -6,6 +6,9 @@ from urllib.parse import urlsplit
 from dotenv import load_dotenv
 
 
+MAX_TOKENS_RAZONA = 16000  # L. tope de salida si el modelo razona: el razonamiento cuenta dentro
+MAX_ESPERA_RAZONA = 600    # L. segundos por llamada si razona; un timeout también se cobra
+ESFUERZOS = ('low', 'high', 'max')  # los que admite kimi-k3
 LOCALES = ('localhost', '127.0.0.1', '::1')  # L. únicos destinos que pueden ir sin cifrar
 
 
@@ -80,16 +83,34 @@ def settings(agent=None):
         key = os.getenv('MOONSHOT_API_KEY', '').strip()
         if not key:
             raise ValueError('Configura MOONSHOT_API_KEY en .env para usar Kimi.')
-        # Sin razonamiento por defecto: sus tokens cuentan dentro de max_tokens y
+        modelo = model or os.getenv('KIMI_MODEL', 'kimi-k3')
+        comun = dict(model=modelo, base_url=url_segura('KIMI_BASE_URL', 'https://api.moonshot.ai/v1'),
+                     api_key=key)
+        if modelo.startswith('kimi-k3'):  # siempre razona y no admite `thinking`: solo se regula cuánto
+            var = prefix + 'KIMI_ESFUERZO' if os.getenv(prefix + 'KIMI_ESFUERZO') else 'KIMI_ESFUERZO'
+            esfuerzo = os.getenv(var, 'low').strip().lower()
+            if esfuerzo not in ESFUERZOS:
+                raise ValueError(f"{var} debe ser {', '.join(ESFUERZOS)}.")
+            return dict(comun, reasoning_effort=esfuerzo)
+        # Los demás no razonan por defecto: sus tokens cuentan dentro de max_tokens y
         # pueden agotarlo antes de la respuesta. KIMI_THINKING=enabled lo activa.
         var = prefix + 'KIMI_THINKING' if os.getenv(prefix + 'KIMI_THINKING') else 'KIMI_THINKING'
         thinking = os.getenv(var, 'disabled').strip().lower()
         if thinking not in ('disabled', 'enabled'):
             raise ValueError(f'{var} debe ser disabled o enabled.')
-        return dict(model=model or os.getenv('KIMI_MODEL', 'kimi-k3'),
-                    base_url=url_segura('KIMI_BASE_URL', 'https://api.moonshot.ai/v1'),
-                    api_key=key, extra_body={'thinking': {'type': thinking}})
+        return dict(comun, extra_body={'thinking': {'type': thinking}})
     raise ValueError('LLM_PROVIDER debe ser ollama o kimi.')
+
+
+def razona(config):
+    """True si el modelo de esa configuración (la de settings) gasta tokens en razonar."""
+    return ('reasoning_effort' in config
+            or config.get('extra_body', {}).get('thinking', {}).get('type') == 'enabled')
+
+
+def limites_llamada(agent, max_tokens, espera):
+    """(tope de salida, segundos) por llamada: los del script, o los ampliados si el modelo razona."""
+    return (MAX_TOKENS_RAZONA, MAX_ESPERA_RAZONA) if razona(settings(agent)) else (max_tokens, espera)
 
 
 def langchain_llm():

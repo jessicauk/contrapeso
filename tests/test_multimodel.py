@@ -12,6 +12,7 @@ os.environ['CREWAI_DISABLE_TELEMETRY'] = 'true'  # antes de importar CrewAI: las
 
 import llm
 import contrapeso_m1 as modulo
+import extractor
 
 
 class MultimodelTests(unittest.TestCase):
@@ -42,8 +43,54 @@ class MultimodelTests(unittest.TestCase):
         os.environ['MOONSHOT_API_KEY'] = 'test-key'
         self.assertEqual(llm.settings('director')['model'], 'kimi-k3')
 
-    def test_kimi_thinking_default_override_and_invalid(self):
+    def test_k3_regula_el_esfuerzo_y_no_envia_thinking(self):
+        os.environ.update(LLM_PROVIDER='kimi', MOONSHOT_API_KEY='test-key', KIMI_THINKING='disabled')
+        config = llm.settings()
+        self.assertEqual((config['model'], config['reasoning_effort']), ('kimi-k3', 'low'))
+        self.assertNotIn('extra_body', config)
+        os.environ['DIRECTOR_KIMI_ESFUERZO'] = ' High '
+        self.assertEqual(llm.settings('director')['reasoning_effort'], 'high')
+        self.assertEqual(llm.settings('auditor')['reasoning_effort'], 'low')
+        os.environ['KIMI_ESFUERZO'] = 'none'
+        with self.assertRaisesRegex(ValueError, '^KIMI_ESFUERZO'):
+            llm.settings('auditor')
+
+    def test_limites_ampliados_solo_si_razona(self):
+        self.assertEqual(llm.limites_llamada('director', 1200, 180), (1200, 180))  # Ollama
         os.environ.update(LLM_PROVIDER='kimi', MOONSHOT_API_KEY='test-key')
+        ampliados = (llm.MAX_TOKENS_RAZONA, llm.MAX_ESPERA_RAZONA)
+        self.assertEqual(llm.limites_llamada('director', 1200, 180), ampliados)
+        os.environ['KIMI_MODEL'] = 'kimi-k2.6'
+        self.assertEqual(llm.limites_llamada('director', 1200, 180), (1200, 180))
+        os.environ['KIMI_THINKING'] = 'enabled'
+        self.assertEqual(llm.limites_llamada('director', 1200, 180), ampliados)
+
+    def test_lo_que_recibe_kimi_k3(self):
+        os.environ.update(LLM_PROVIDER='kimi', MOONSHOT_API_KEY='test-key')
+        import httpx
+        enviados = []
+
+        def enviar(_, request, **kwargs):
+            enviados.append(json.loads(request.content))
+            return httpx.Response(200, request=request, json={
+                'id': 'x', 'object': 'chat.completion', 'created': 1, 'model': 'kimi-k3',
+                'choices': [{'index': 0, 'finish_reason': 'stop',
+                             'message': {'role': 'assistant', 'content': '{"predicciones": []}'}}],
+                'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15}})
+
+        with patch.object(httpx.Client, 'send', enviar):
+            tope, espera = llm.limites_llamada('EXTRACTOR', 600, 120)
+            extractor.Modelo._cliente(llm.settings('EXTRACTOR'), tope, espera)([('user', 'hola')])
+            llm.crewai_llm('DIRECTOR', max_tokens=tope, timeout=espera).call('hola')
+        self.assertEqual(len(enviados), 2)
+        for cuerpo in enviados:
+            self.assertEqual((cuerpo['model'], cuerpo['reasoning_effort']), ('kimi-k3', 'low'))
+            self.assertEqual(cuerpo.get('max_tokens') or cuerpo.get('max_completion_tokens'), 16000)
+            for fijo in ('temperature', 'top_p', 'n', 'presence_penalty', 'frequency_penalty', 'thinking'):
+                self.assertNotIn(fijo, cuerpo)
+
+    def test_kimi_thinking_default_override_and_invalid(self):
+        os.environ.update(LLM_PROVIDER='kimi', MOONSHOT_API_KEY='test-key', KIMI_MODEL='kimi-k2.6')
         thinking = lambda a=None: llm.settings(a)['extra_body']['thinking']['type']
         self.assertEqual(thinking(), 'disabled')
         os.environ['DIRECTOR_KIMI_THINKING'] = ' Enabled '
@@ -192,6 +239,12 @@ class PresupuestoTests(unittest.TestCase):
         with self.assertRaisesRegex(modulo.TopeAlcanzado, 'peor caso'):
             falso.call('c')
         self.assertEqual(falso.llamadas, 2)
+
+    def test_el_peor_caso_usa_el_tope_de_ese_agente(self):
+        falso, presupuesto = LLMFalso(), modulo.Presupuesto(0)
+        presupuesto.vigilar(falso, (0, 100), 'DIRECTOR', llm.MAX_TOKENS_RAZONA)
+        falso.call('a')
+        self.assertAlmostEqual(presupuesto.usado, 1.6)
 
     def test_se_ajusta_al_costo_real(self):
         falso, presupuesto = LLMFalso(salida=100), modulo.Presupuesto(0)

@@ -46,7 +46,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 import ingesta
 from ficha import TIPOS_PREDICCION
-from llm import falla_general, filtrado, provider, settings, sin_cobro
+from llm import falla_general, filtrado, limites_llamada, provider, settings, sin_cobro
 from texto import delimitar, quitar_invisibles
 
 BASE = Path(__file__).parent
@@ -54,7 +54,8 @@ FUENTES = BASE / "fuentes"
 GASTOS = BASE / "gastos.jsonl"
 VERSION = 5                     # súbela si cambias el prompt o las reglas: re-extrae todo
 MAX_POSTS = 50                  # L. posts por corrida
-MAX_TOKENS = 600                # L. tope de salida por llamada
+MAX_TOKENS = 600                # L. tope de salida por llamada (si el modelo razona, el de llm.py)
+MAX_ESPERA = 120                # L. segundos por llamada (si el modelo razona, los de llm.py)
 MAX_REINTENTOS = 1              # I. segundo intento con los errores de validación
 MAX_ERRORES_SEGUIDOS = 3        # I. fallos seguidos del proveedor que detienen el lote
 MAX_COSTO_MES_USD = 5.00        # L. el mismo techo mensual que contrapeso_m1.py (gastos.jsonl)
@@ -409,15 +410,18 @@ class Modelo:
         self.precio_ent, self.precio_sal = tarifas()
         config = settings("EXTRACTOR")
         self.nombre = config["model"]
-        self.llamar = llamar or self._cliente(config)
+        self.max_tokens, espera = limites_llamada("EXTRACTOR", MAX_TOKENS, MAX_ESPERA)
+        self.llamar = llamar or self._cliente(config, self.max_tokens, espera)
         self.gastado_inicio = gastado_este_mes()
         self.uso = {"tokens_entrada": 0, "tokens_salida": 0, "llamadas": 0}
         self.usd = 0.0
 
     @staticmethod
-    def _cliente(config):
+    def _cliente(config, max_tokens, espera):
         from langchain_openai import ChatOpenAI
-        chat = ChatOpenAI(**config, max_tokens=MAX_TOKENS, timeout=120, max_retries=0, temperature=0,
+        if provider("EXTRACTOR") == "ollama":
+            config = dict(config, temperature=0)  # Kimi la tiene fija y rechaza otro valor
+        chat = ChatOpenAI(**config, max_tokens=max_tokens, timeout=espera, max_retries=0,
                           model_kwargs={"response_format": {"type": "json_object"}})
 
         def llamar(mensajes):
@@ -428,7 +432,7 @@ class Modelo:
 
     def __call__(self, mensajes: list[tuple[str, str]]) -> str:
         chars = sum(len(m) for _, m in mensajes)
-        peor = (chars / CHARS_POR_TOKEN * self.precio_ent + MAX_TOKENS * self.precio_sal) / 1e6
+        peor = (chars / CHARS_POR_TOKEN * self.precio_ent + self.max_tokens * self.precio_sal) / 1e6
         if self.gastado_inicio + self.usd + peor > MAX_COSTO_MES_USD:
             raise TopeAlcanzado(f"gastado ${self.gastado_inicio + self.usd:.4f} + peor caso "
                                 f"${peor:.4f} superaría el techo de ${MAX_COSTO_MES_USD:.2f}")
@@ -441,7 +445,7 @@ class Modelo:
             raise
         # si el proveedor no reporta tokens, se cobra el peor caso
         ent = ent if ent is not None else int(chars / CHARS_POR_TOKEN)
-        sal = sal if sal is not None else MAX_TOKENS
+        sal = sal if sal is not None else self.max_tokens
         self.uso["tokens_entrada"] += ent
         self.uso["tokens_salida"] += sal
         self.uso["llamadas"] += 1

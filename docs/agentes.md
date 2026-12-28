@@ -23,7 +23,8 @@ Cada agente puede usar su propio modelo (ver
 
 ## Extractor (`extractor.py`)
 
-No usa CrewAI: hace una sola llamada al modelo por post, con temperatura 0.
+No usa CrewAI: hace una llamada al modelo por post, y otra si la respuesta no
+pasa la validación. Con Ollama la temperatura es 0; Kimi la tiene fija.
 Lee los posts de `tweets_crudos` y extrae predicciones verificables, que se
 validan con Pydantic y reglas explícitas: el post debe mencionar el activo,
 la cita debe incluir el precio objetivo, no se aceptan stops ni entradas
