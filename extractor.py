@@ -294,7 +294,8 @@ def validar(salida: SalidaLLM, texto: str, fecha_post: date) -> tuple[list[dict]
                                     "cita, no un pronóstico", i))
         if p.plazo_dias is not None and not 1 <= p.plazo_dias <= HORIZONTE_MAX_DIAS:
             e.append(motivo("PLAZO_FUERA_DE_RANGO", f"plazo_dias = {p.plazo_dias}", i))
-        if len(p.cita.strip()) < 3 or normalizar(p.cita) not in normalizar(texto):
+        cita = normalizar(p.cita)  # se mide ya limpia: una cita vacía "aparece" en cualquier post
+        if len(cita) < 3 or cita not in normalizar(texto):
             e.append(motivo("CITA_NO_LITERAL", "la cita no aparece literal en el post", i))
         if e:
             errores += e
