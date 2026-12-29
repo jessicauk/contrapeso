@@ -3,8 +3,16 @@
 # Agregar o quitar una cuenta queda registrado en la bitácora.
 cuentas:
   - username: TraderSteve_
-    razon: swing cripto trader verificado
+    razon: Swing cripto trader liquidity and psychology verified
   - username: DieguitoCharts
-    razon: day cripto trader verificado
+    razon: Day cripto trader and investor verified
+  - username: DrProfitCrypto
+    razon: Elite trader, he trades psychology BTC and Stocks verified
+  - username: AskCryptoWealth
+    razon: Crypto analyst and investor verified
+  - username: buttercupmoney
+    razon: Crypto content verified
+  - username: t_in_crypto
+    razon: Swing trader verified
 
 

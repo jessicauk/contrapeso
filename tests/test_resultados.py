@@ -126,6 +126,48 @@ class ResultadosTests(unittest.TestCase):
         self.con.execute("UPDATE resultados SET acierto_cierre = 0")
         self.assertTrue(any("alterado" in e for e in resultados.verificar(self.con)))
 
+    def test_una_interrupcion_no_deja_un_resultado_sin_evento(self):
+        self.prediccion("ETH", "precio_mayor", 1)
+        precios = {"ETH": serie(*[(2, 1, 2)] * 4)}
+        with patch.object(resultados, "digesto_resultado", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.resolver(precios)
+        self.con.rollback()  # lo que hace SQLite al cerrar la conexión
+        self.assertIsNone(self.fila())
+        self.assertEqual(self.resolver(precios)["resueltas"], 1)  # sigue pendiente y se resuelve después
+        self.assertEqual(resultados.verificar(self.con), [])
+
+    def test_un_evento_de_resultado_ilegible_se_informa(self):
+        self.prediccion("ETH", "precio_mayor", 1)
+        self.resolver({"ETH": serie(*[(2, 1, 2)] * 4)})
+        self.con.execute("DROP TRIGGER eventos_sin_update")
+        for datos in ("no es json", "{}"):
+            self.con.execute("UPDATE eventos SET datos = ? WHERE tipo = 'resultado'", (datos,))
+            self.assertTrue(any("ilegibles" in e for e in resultados.verificar(self.con)))
+            resultados.sin_evento(self.con)
+
+    def test_avisa_de_resultados_sin_evento(self):
+        self.prediccion("ETH", "precio_mayor", 1)
+        self.resolver({"ETH": serie(*[(2, 1, 2)] * 4)})
+        propios = lambda: [a for a in resultados.sin_evento(self.con) if " resultados sin " in a]
+        self.assertEqual(propios(), [])
+        self.con.execute("INSERT INTO resultados SELECT 9, fecha, fuente, precio_inicio, precio_cierre, extremo, "
+                         "ref_inicio, ref_cierre, acierto_cierre, acierto_toco, trivial FROM resultados")
+        self.con.commit()
+        self.assertEqual(resultados.verificar(self.con), [])
+        self.assertEqual(len(propios()), 1)
+
+    def test_historial_solo_cuenta_la_version_vigente(self):
+        self.prediccion("ETH", "precio_mayor", 120)
+        velas = {"ETH": serie((105, 95, 100), (110, 98, 105), (125, 104, 118), (130, 115, 125))}
+        self.resolver(velas)
+        self.assertEqual(resultados.historial(self.con)[0]["resueltas"], 1)
+        with patch.object(resultados.extractor, "VERSION", resultados.extractor.VERSION + 1):
+            self.assertEqual(resultados.historial(self.con), [])
+            self.prediccion("ETH", "precio_mayor", 120)  # la misma, extraída de nuevo
+            self.resolver(velas)
+            self.assertEqual(resultados.historial(self.con)[0]["resueltas"], 1)
+
     def test_historial_no_cuenta_triviales(self):
         alto = serie(*[(5000, 4500, 4800)] * 4)
         self.prediccion("ETH", "precio_mayor", 4000)   # trivial

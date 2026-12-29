@@ -27,6 +27,10 @@ cuentas.yaml ─► ingesta.py ─► ingesta.db ─► extractor.py ─► fuen
 | `extractor.py` | Extrae predicciones verificables de los posts | LLM |
 | `resultados.py` | Resuelve predicciones vencidas con precios de Binance | Gratis |
 | `llm.py` | Configuración compartida del modelo (Ollama o Kimi) | — |
+| `texto.py` | Delimita el texto ajeno antes de mostrarlo a un modelo | — |
+
+LLM es gratis con Ollama y de pago con Kimi. Los topes están en
+[Costos y topes](#costos-y-topes).
 
 ## Documentación
 
@@ -58,6 +62,10 @@ Prueba la conexión:
 ```sh
 python llm.py "Hola, responde en español"
 ```
+
+Con Kimi, indica el agente cuyo modelo y precios quieres usar; la llamada
+cuenta contra el techo mensual:
+`python llm.py --agente EXTRACTOR "Hola"`.
 
 ## Uso
 
@@ -110,12 +118,46 @@ python ingesta.py --verificar      # revisa la cadena de hashes y las anclas
 python ingesta.py --anclar         # sella el último hash con OpenTimestamps
 ```
 
+Cada corrida trae como máximo 20 posts por cuenta. Una cuenta nueva solo trae
+los más recientes, nunca el historial completo. No se piden retuits; las
+respuestas sí, porque hay autores que continúan su análisis en ellas.
+
+#### Integridad de la base
+
 `ingesta.db` no admite cambios: unos triggers de SQLite abortan cualquier
 `UPDATE` o `DELETE` sobre los posts y la bitácora. Cada evento queda
 encadenado por SHA-256. Como la cadena por sí sola no detecta que se
 reescriba completa, `--anclar` guarda el último hash en `anclas/` y, con
-`opentimestamps-client`, lo sella en Bitcoin. Una cuenta nueva solo trae sus
-posts más recientes, nunca el historial completo.
+`opentimestamps-client`, lo sella en Bitcoin.
+
+`--verificar`, en los tres scripts, también avisa de filas sin su evento en
+la bitácora, por una interrupción o porque se insertaron a mano. La cadena no
+las protege. El aviso no cambia el código de salida ni repara nada.
+
+#### Si una cuenta no coincide con la bitácora
+
+El identificador de X de cada cuenta también queda en la bitácora. Si la
+tabla `cuentas` no coincide con ella, o X da otro identificador para el mismo
+nombre, esa cuenta no se ingiere. Las cuentas antiguas se comprueban con el
+autor de sus posts; si no tienen ninguno, se buscan otra vez en X (cuesta una
+búsqueda de usuario). En ellas hay un límite: si alguien borró a mano su
+identificador, no hay con qué compararlo y se acepta el que dé X.
+
+- **X da otro identificador:** no se repite la búsqueda hasta que retires la
+  cuenta de `cuentas.yaml`, corras la ingesta y la agregues de nuevo
+  (`cuentas.yaml` necesita al menos otra cuenta). Solo se acepta si X vuelve a
+  dar el esperado; si el nombre pasó a otra persona, déjala retirada. Si el
+  esperado salió de la tabla y era ese el alterado, vuelve a una copia de la
+  base anterior al conflicto.
+- **La tabla fue alterada:** `--verificar` muestra qué dice la tabla y qué
+  anotó la bitácora. El script no lo repara: vuelve a una copia íntegra de
+  `ingesta.db`. Mientras tanto, las demás cuentas se ingieren, pero cada
+  corrida termina con código 1.
+
+Antes de volver a una copia, conserva el archivo alterado. Lo posterior a la
+copia se pierde, y `--verificar` lo marcará como bitácora truncada si hay un
+ancla más reciente. El gasto en X de ese periodo también deja de contar para
+el tope: descuéntalo tú de `CONTRAPESO_TOPE_USD`.
 
 ### 5. Extraer predicciones
 
@@ -124,17 +166,48 @@ python extractor.py              # procesa los posts pendientes y escribe fuente
 python extractor.py --fuentes    # solo regenera fuentes/x-*.md (sin LLM)
 python extractor.py --listar     # predicciones extraídas
 python extractor.py --marcados   # posts que el modelo marcó como instrucciones a una IA
-python extractor.py --verificar  # integridad de la cadena y de las predicciones
+python extractor.py --verificar  # integridad de la cadena, las extracciones y las predicciones
 ```
 
-Cada predicción se valida en código: la cita debe ser literal, el activo
-debe aparecer en el post, y los stops y entradas no cuentan como
-predicciones (`NIVEL_OPERATIVO`). Las que fallan se rechazan con un código
-de motivo. Los posts que intentan dar órdenes a una IA se aíslan antes de
-llegar al modelo.
+Cada corrida procesa hasta 50 posts; si quedan pendientes, vuelve a correrlo.
+Si el post no da un plazo, se asignan 30 días; si es vago, como «the next
+months», 90.
+
+#### Qué se acepta como predicción
+
+El modelo propone y el código decide. La cita debe ser literal e incluir el
+precio objetivo, y el activo debe aparecer en el post. Estos son los motivos
+de rechazo más comunes:
+
+| Motivo | Qué descarta | Ejemplo |
+|---|---|---|
+| `NIVEL_OPERATIVO` | Stops y entradas | «stop loss at 58k» |
+| `CONDICIONAL` | Lo que depende de que antes pase otra cosa | «Lose it and 1,445 is next» |
+| `VALORACION` | Opiniones sobre un precio | «above $45k is acceptable» |
+| `PLAZO_NO_COINCIDE` | Plazos que contradicen el post o vencen a más de 365 días | «above $200,000 in 2029» |
+| `CITA_NO_LITERAL` | Citas que no están en el post | — |
+
+Si el post da un año, un trimestre o un mes, la predicción debe vencer dentro
+de él; con «before March 2027», antes de que empiece. Un año solo («in 2027»)
+cuenta hasta el 31 de diciembre.
+
+Si algo falla, el modelo tiene un segundo intento. Si vuelve a fallar, no se
+guarda ninguna predicción de ese post. Estas reglas reconocen frases comunes
+en español e inglés, no todas las formas de decirlo: conviene revisar
+`--listar` de vez en cuando.
+
+#### Posts que intentan dar órdenes a una IA
+
+Los posts con frases conocidas para eso se aíslan antes de llegar al modelo y
+tampoco se escriben en `fuentes/`. Es un filtro parcial: solo reconoce frases
+en español e inglés, y no detecta letras imitadas con otros alfabetos.
+
+#### Cambiar las reglas
 
 Si cambias el prompt o las reglas, sube `VERSION` en `extractor.py` para
-volver a extraer todo.
+volver a extraer todos los posts; con Kimi, se vuelven a pagar. Las filas
+anteriores se conservan, pero el historial de aciertos solo cuenta la versión
+vigente y queda incompleto hasta terminar la re-extracción.
 
 ### 6. Resolver resultados
 
@@ -151,6 +224,18 @@ registra si se cumplió al cierre, si el precio tocó el objetivo y si la
 predicción era trivial (ya se cumplía el día del post); las triviales no
 cuentan como acierto. Si falta un precio, la predicción queda pendiente y
 se reintenta en la siguiente corrida.
+
+## Costos y topes
+
+| Gasto | Tope mensual | Dónde se registra |
+|---|---|---|
+| API de X (`ingesta.py`) | `CONTRAPESO_TOPE_USD`, 5 USD por defecto | `ingesta.db`; se consulta con `python ingesta.py --gasto` |
+| Modelo (`contrapeso_m1.py` y `extractor.py`) | 5 USD entre los dos | `gastos.jsonl` |
+
+El tope se revisa antes de cada llamada con el peor caso. Si interrumpes el
+extractor a mitad de una llamada, esa llamada se anota con su peor caso,
+aunque el proveedor cobre menos. Más detalles en
+[Configuración](docs/configuracion.md#costos-y-topes).
 
 ## Pruebas
 

@@ -178,12 +178,17 @@ def digesto_resultado(con: sqlite3.Connection, prediccion_id: int) -> str:
 
 
 def verificar(con: sqlite3.Connection) -> list[str]:
-    errores = extractor.verificar(con)
-    for n, datos in con.execute("SELECT n, datos FROM eventos WHERE tipo = 'resultado' ORDER BY n"):
-        d = json.loads(datos)
+    def resultado(d):
         if digesto_resultado(con, d["prediccion_id"]) != d["digesto"]:
-            errores.append(f"evento {n}: el resultado de la predicción {d['prediccion_id']} fue alterado")
-    return errores
+            return f"el resultado de la predicción {d['prediccion_id']} fue alterado"
+    return extractor.verificar(con) + ingesta.revisar_eventos(con, "resultado", resultado)
+
+
+def sin_evento(con: sqlite3.Connection) -> list[str]:
+    """Como extractor.sin_evento(), más los resultados. Solo informa."""
+    cubiertas = ingesta.claves_cubiertas(con, "resultado", lambda d: [(d["prediccion_id"],)])
+    return extractor.sin_evento(con) + ingesta.filas_sin_evento(
+        con, "resultados", "SELECT prediccion_id FROM resultados ORDER BY prediccion_id", cubiertas)
 
 
 def resolver_vencidas(con: sqlite3.Connection, precios: Precios) -> dict:
@@ -201,14 +206,15 @@ def resolver_vencidas(con: sqlite3.Connection, precios: Precios) -> dict:
             continue
         except Exception as e:  # un fallo de la fuente no tumba el lote; se reintenta otro día
             resumen["error"] += 1
-            ingesta.registrar(con, "resultado_error", prediccion_id=pid, error=str(e)[:300])
-            print(f"#{pid} @{username} {token}: ERROR {e}")
+            error = ingesta.visible(str(e))[:300]  # puede traer texto ajeno
+            ingesta.registrar(con, "resultado_error", prediccion_id=pid, error=error)
+            print(f"#{pid} @{username} {token}: ERROR {error}")
             continue
         con.execute("INSERT INTO resultados VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (pid, ingesta.ahora(), FUENTE, r["precio_inicio"], r["precio_cierre"], r["extremo"],
                      r["ref_inicio"], r["ref_cierre"], int(r["acierto_cierre"]),
                      None if r["acierto_toco"] is None else int(r["acierto_toco"]), int(r["trivial"])))
-        con.commit()
+        # sin commit aquí: lo hace registrar(), y así el resultado y su evento entran juntos o no entran
         ingesta.registrar(con, "resultado", prediccion_id=pid, acierto_cierre=bool(r["acierto_cierre"]),
                           acierto_toco=r["acierto_toco"], trivial=bool(r["trivial"]),
                           digesto=digesto_resultado(con, pid))
@@ -222,14 +228,15 @@ def resolver_vencidas(con: sqlite3.Connection, precios: Precios) -> dict:
 
 
 def historial(con: sqlite3.Connection) -> list[dict]:
-    """Aciertos por cuenta. Las triviales (ya cumplidas al publicar) no cuentan."""
+    """Aciertos por cuenta. Las triviales (ya cumplidas al publicar) no cuentan.
+    Solo la versión vigente del extractor: una re-extracción no debe contar dos veces lo mismo."""
     filas = con.execute(
         "SELECT p.username, COUNT(*), SUM(r.trivial), "
         "SUM(CASE WHEN r.trivial = 0 THEN r.acierto_cierre END), "
         "SUM(CASE WHEN r.trivial = 0 AND r.acierto_toco IS NOT NULL THEN 1 END), "
         "SUM(CASE WHEN r.trivial = 0 THEN r.acierto_toco END) "
         "FROM resultados r JOIN predicciones p ON p.id = r.prediccion_id "
-        "GROUP BY p.username ORDER BY p.username").fetchall()
+        "WHERE p.version = ? GROUP BY p.username ORDER BY p.username", (extractor.VERSION,)).fetchall()
     return [{"username": u, "resueltas": n, "triviales": t or 0, "evaluadas": n - (t or 0),
              "aciertos_cierre": c or 0, "con_toco": nt or 0, "aciertos_toco": at or 0}
             for u, n, t, c, nt, at in filas]
@@ -295,12 +302,7 @@ def main(argv=None) -> int:
     con = conectar()
     try:
         if args.verificar:
-            errores = verificar(con)
-            if errores:
-                print("La base NO es íntegra:\n  - " + "\n  - ".join(errores))
-                return 1
-            print("Cadena, predicciones y resultados íntegros.")
-            return 0
+            return ingesta.informar(con, verificar, sin_evento, "Cadena, extracciones, predicciones y resultados íntegros.")
         if args.historial:
             imprimir_historial(con)
             return 0
