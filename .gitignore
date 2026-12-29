@@ -9,5 +9,8 @@ gastos.jsonl
 fuentes/*.md
 !fuentes/LEEME.md
 
+# Las cuentas que sigues y tus razones (la muestra es cuentas.example.yaml)
+cuentas.yaml
+
 # Base de la ingesta (posts de X y bitácora encadenada)
 ingesta.db

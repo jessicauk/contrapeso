@@ -50,6 +50,7 @@ python3.11 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
+cp cuentas.example.yaml cuentas.yaml
 ```
 
 Ollama es el proveedor predeterminado, con el modelo local `llama3.2:3b`;
@@ -107,7 +108,8 @@ genera `extractor.py` y se sobrescriben. Más detalles en
 
 ### 4. Ingerir posts de X
 
-Las cuentas se definen en [cuentas.yaml](cuentas.yaml), cada una con una
+Las cuentas se definen en `cuentas.yaml`, que no se sube a Git; la muestra es
+[cuentas.example.yaml](cuentas.example.yaml). Cada una lleva una
 `razon` que explique por qué es una fuente confiable.
 
 ```sh

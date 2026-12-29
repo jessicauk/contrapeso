@@ -448,7 +448,11 @@ def estado_sellos(con: sqlite3.Connection, ejecutar=subprocess.run) -> list[str]
 # ---------------- Configuración ----------------
 def cargar_cuentas(ruta: Path = CUENTAS) -> dict[str, str]:
     """{username_minúsculas: razon}. Se niega si alguna cuenta no explica por qué está."""
-    datos = yaml.safe_load(ruta.read_text(encoding="utf-8")) or {}
+    try:
+        datos = yaml.safe_load(ruta.read_text(encoding="utf-8")) or {}
+    except FileNotFoundError:
+        raise ConfigInvalida(f"Falta {ruta.name}. Créalo con: cp cuentas.example.yaml cuentas.yaml "
+                             "y pon tus cuentas.") from None
     cuentas, problemas = {}, []
     for i, c in enumerate(datos.get("cuentas") or [], 1):
         usuario = str((c or {}).get("username") or "").strip().lstrip("@")
