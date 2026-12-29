@@ -16,11 +16,13 @@ ASILO (M2, diapositiva 18) vive en CÓDIGO, no en el prompt:
     L. LÍMITES          -> herramientas de solo lectura, tope de tokens, rpm y gasto mensual
     O. OBSERVABILIDAD   -> log del crew + logs/<id>-decisiones.jsonl + gastos.jsonl por agente
 """
+import asyncio
 import sys
 import json
 import math
 import os
 import threading
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 
@@ -188,8 +190,23 @@ class Presupuesto:
             peor = (chars / CHARS_POR_TOKEN * ent + max_tokens * sal) / 1e6
             return peor * 2 if response_model else peor  # CrewAI repite la petición si no hay parsed
 
+        # El contador del LLM es acumulado: dos llamadas a la vez (el director puede delegar dos veces en una
+        # respuesta) se atribuirían el gasto de la otra. Van de una en una; `dentro` evita que una llamada
+        # que se llame a sí misma se espere para siempre.
+        turno, dentro = threading.Lock(), ContextVar("dentro", default=False)
+
         # Si la llamada falla, la reserva solo se devuelve cuando consta que no se cobró.
         def call_vigilada(messages, *args, **kwargs):
+            if dentro.get():
+                return call_medida(messages, *args, **kwargs)
+            with turno:
+                marca = dentro.set(True)
+                try:
+                    return call_medida(messages, *args, **kwargs)
+                finally:
+                    dentro.reset(marca)
+
+        def call_medida(messages, *args, **kwargs):
             antes, previas = costo(), respondidas()
             clave = self._reservar(agente, peor_caso(messages, *args, **kwargs))
             try:
@@ -201,6 +218,18 @@ class Presupuesto:
             return respuesta
 
         async def acall_vigilada(messages, *args, **kwargs):
+            if dentro.get():
+                return await acall_medida(messages, *args, **kwargs)
+            while not turno.acquire(blocking=False):  # sin bloquear el bucle de asyncio
+                await asyncio.sleep(0.05)
+            marca = dentro.set(True)
+            try:
+                return await acall_medida(messages, *args, **kwargs)
+            finally:
+                dentro.reset(marca)
+                turno.release()
+
+        async def acall_medida(messages, *args, **kwargs):
             antes, previas = costo(), respondidas()
             clave = self._reservar(agente, peor_caso(messages, *args, **kwargs))
             try:

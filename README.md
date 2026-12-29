@@ -170,7 +170,8 @@ python extractor.py --verificar  # integridad de la cadena, las extracciones y l
 ```
 
 Cada corrida procesa hasta 50 posts; si quedan pendientes, vuelve a correrlo.
-Si el post no da un plazo, se asignan 30 días.
+Si el post no da un plazo, se asignan 30 días; si es vago, como «the next
+months», 90.
 
 #### Qué se acepta como predicción
 
@@ -187,7 +188,8 @@ de rechazo más comunes:
 | `CITA_NO_LITERAL` | Citas que no están en el post | — |
 
 Si el post da un año, un trimestre o un mes, la predicción debe vencer dentro
-de él. Un año solo («in 2027») cuenta hasta el 31 de diciembre.
+de él; con «before March 2027», antes de que empiece. Un año solo («in 2027»)
+cuenta hasta el 31 de diciembre.
 
 Si algo falla, el modelo tiene un segundo intento. Si vuelve a fallar, no se
 guarda ninguna predicción de ese post. Estas reglas reconocen frases comunes

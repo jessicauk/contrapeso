@@ -2,6 +2,9 @@ import asyncio
 import itertools
 import json
 import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -305,6 +308,41 @@ class PresupuestoTests(unittest.TestCase):
         presupuesto.vigilar(falso, (0, 100), 'DIRECTOR', llm.MAX_TOKENS_RAZONA)
         falso.call('a')
         self.assertAlmostEqual(presupuesto.usado, 1.6)
+
+    def test_dos_llamadas_a_la_vez_no_cuentan_doble(self):
+        class Lento(LLMFalso):
+            def call(self, messages, *args, **kwargs):
+                time.sleep(0.05)
+                return super().call(messages)
+
+            async def acall(self, messages, *args, **kwargs):
+                await asyncio.sleep(0.05)
+                return LLMFalso.call(self, messages)
+        falso, presupuesto = Lento(salida=100), modulo.Presupuesto(0)
+        presupuesto.vigilar(falso, self.CARO, 'INVESTIGADOR')
+        with ThreadPoolExecutor(2) as hilos:
+            list(hilos.map(falso.call, ('a', 'b')))
+        self.assertAlmostEqual(presupuesto.usado, 0.2)
+
+        async def dos():
+            await asyncio.gather(falso.acall('c'), falso.acall('d'))
+        asyncio.run(asyncio.wait_for(dos(), 5))
+        self.assertAlmostEqual(presupuesto.usado, 0.4)
+        self.assertEqual(presupuesto.sin_conciliar(), {})
+
+    def test_una_llamada_que_se_repite_a_si_misma_no_se_bloquea(self):
+        class Repite(LLMFalso):
+            def call(self, messages, *args, **kwargs):
+                if messages == 'a':
+                    return self.call('b')
+                return super().call(messages)
+        falso, presupuesto = Repite(salida=100), modulo.Presupuesto(0)
+        presupuesto.vigilar(falso, self.CARO, 'DIRECTOR')
+        hilo = threading.Thread(target=falso.call, args=('a',), daemon=True)
+        hilo.start()
+        hilo.join(5)
+        self.assertFalse(hilo.is_alive())
+        falso.call('b')  # el turno quedó libre
 
     def test_se_ajusta_al_costo_real(self):
         falso, presupuesto = LLMFalso(salida=100), modulo.Presupuesto(0)

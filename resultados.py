@@ -206,8 +206,9 @@ def resolver_vencidas(con: sqlite3.Connection, precios: Precios) -> dict:
             continue
         except Exception as e:  # un fallo de la fuente no tumba el lote; se reintenta otro día
             resumen["error"] += 1
-            ingesta.registrar(con, "resultado_error", prediccion_id=pid, error=str(e)[:300])
-            print(f"#{pid} @{username} {token}: ERROR {e}")
+            error = ingesta.visible(str(e))[:300]  # puede traer texto ajeno
+            ingesta.registrar(con, "resultado_error", prediccion_id=pid, error=error)
+            print(f"#{pid} @{username} {token}: ERROR {error}")
             continue
         con.execute("INSERT INTO resultados VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (pid, ingesta.ahora(), FUENTE, r["precio_inicio"], r["precio_cierre"], r["extremo"],
