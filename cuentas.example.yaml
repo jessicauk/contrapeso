@@ -1,0 +1,9 @@
+# Ejemplo de lista de cuentas. Cópialo y edita la copia, que no se sube a Git:
+#   cp cuentas.example.yaml cuentas.yaml
+# Toda cuenta necesita una "razon": por qué confías en ella como fuente.
+# Agregar o quitar una cuenta queda registrado en la bitácora.
+cuentas:
+  - username: REEMPLAZA_CON_UNA_CUENTA
+    razon: Publica objetivos de precio con fecha
+  - username: REEMPLAZA_CON_OTRA_CUENTA
+    razon: Explica su análisis y reconoce cuando falla

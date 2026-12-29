@@ -536,6 +536,14 @@ class IngestaTests(unittest.TestCase):
         with self.assertRaises(ingesta.ConfigInvalida):
             ingesta.cargar_cuentas(ruta)
 
+    def test_sin_cuentas_yaml_explica_como_crearlo(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(ingesta.ConfigInvalida, "cp cuentas.example.yaml cuentas.yaml"):
+                ingesta.cargar_cuentas(Path(d) / "cuentas.yaml")
+
+    def test_la_muestra_de_cuentas_es_valida(self):
+        self.assertEqual(len(ingesta.cargar_cuentas(ingesta.BASE / "cuentas.example.yaml")), 2)
+
 
 class AnclasTests(unittest.TestCase):
     def setUp(self):
