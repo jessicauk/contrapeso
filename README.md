@@ -162,7 +162,13 @@ python extractor.py --verificar  # integridad de la cadena, las extracciones y l
 
 Cada predicción se valida en código: la cita debe ser literal e incluir el
 precio objetivo, el activo debe aparecer en el post, y los stops y entradas
-no cuentan como predicciones (`NIVEL_OPERATIVO`). Las que fallan se rechazan
+no cuentan como predicciones (`NIVEL_OPERATIVO`). Tampoco las condicionales
+(«Lose it and 1,445 is next», `CONDICIONAL`) ni las opiniones sobre un precio
+(«above $45k is acceptable», `VALORACION`). Si el post da un año
+como plazo, la predicción debe vencer en él (o en el mes o trimestre que diga);
+un año solo cuenta hasta el 31 de diciembre, y si eso queda a más de 365 días,
+se rechaza (`PLAZO_NO_COINCIDE`). Estas reglas reconocen frases comunes en español e
+inglés, no todas las formas de decirlo. Las predicciones que fallan se rechazan
 con un código de motivo. Los posts con frases conocidas para dar órdenes a
 una IA se aíslan antes de llegar al modelo y tampoco se escriben en `fuentes/`. Es un filtro
 parcial: solo reconoce frases en español e inglés, y no detecta letras

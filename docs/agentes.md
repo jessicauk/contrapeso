@@ -27,7 +27,8 @@ No usa CrewAI: hace una llamada al modelo por post, y otra si la respuesta no
 pasa la validación. Con Ollama la temperatura es 0; Kimi la tiene fija.
 Lee los posts de `tweets_crudos` y extrae predicciones verificables, que se
 validan con Pydantic y reglas explícitas: el post debe mencionar el activo,
-la cita debe incluir el precio objetivo, no se aceptan stops ni entradas
-como predicciones y el plazo no puede pasar de 365 días. Después genera los `fuentes/x-*.md` que usa el investigador.
+la cita debe incluir el precio objetivo, no se aceptan stops, entradas,
+condicionales ni opiniones sobre un precio como predicciones, y el plazo no puede
+pasar de 365 días ni contradecir el año que diga el post. Después genera los `fuentes/x-*.md` que usa el investigador.
 
 `ingesta.py`, `resultados.py` y `bitacora.py` no usan ningún modelo.

@@ -508,6 +508,182 @@ class ExtractorTests(unittest.TestCase):
         self.assertIn("NIVEL_OPERATIVO", self.falso.vistos[1][-1][1])
         self.assertEqual(self.predicciones()[0][:3], ("BTC", "precio_mayor", "75000"))
 
+    def codigos_en(self, texto, precio, cita, plazo=None, fecha=date(2026, 12, 28)):
+        salida = extractor.SalidaLLM(predicciones=[extractor.PrediccionLLM(
+            token="BTC", tipo="precio_mayor", referencia=precio, plazo_dias=plazo, cita=cita)])
+        return [m["codigo"] for m in extractor.validar(salida, texto, fecha)[1]]
+
+    def test_condicionales_se_rechazan(self):
+        for texto, cita in (
+                ("BTC at range low. Lose it and 1,445 last week's low is next", "1,445 last week's low is next"),
+                ("Lose 56.5 range low and the 1445 Dec low is next for BTC", "the 1445 Dec low is next"),
+                ("$BTC lose 1500 and 1445 is next", "1445 is next"),
+                ("If BTC loses 1500 we go to 1445", "we go to 1445"),
+                ("BTC to 1445 if 1500 breaks", "BTC to 1445"),
+                ("BTC a 1445 si pierde 1500", "BTC a 1445"),
+                ("Si\u200b BTC pierde 1500, va a 1445", "va a 1445"),
+                ("BTC: pierde 1500 y vamos a 1445", "vamos a 1445"),
+                ("BTC must hold 1500. If not, 1445 is next", "1445 is next"),
+                ("If you see BTC lose 1500, 1445 is next", "1445 is next"),
+                ("If BTC loses 1500\n1445 is next", "1445 is next"),
+                ("If BTC loses 1500, 1445 is next. I bought at 1445 in 2024", "1445"),
+                ("Once $BTC loses 1500, 1445 is next", "1445 is next"),
+                ("Once Bitcoin loses 1500, 1445 is next", "1445 is next"),
+                ("BTC weak. Lose 1500, 1445 next", "1445 next"),
+                ("Si BTC pierde 1500… 1445 es lo siguiente", "1445 es lo siguiente"),
+                ("If BTC loses 1500... 1445 is next", "1445 is next"),
+                ("BTC: if it loses 1500\n1445 is next", "1445 is next"),
+                ("If BTC loses 1500, 1445 is next. Watching 1445", "1445"),
+                ("If BTC loses 1500, 1445 is next. Vol 114450", "1445"),
+                ("If BTC loses 1500, &amp;amp; 1445 is next", "&amp;amp; 1445 is next"),
+                ("BTC: if\u3164it loses 1500, 1445 is next", "1445 is next"),
+                ("BTC to 1445 unless 1500 holds", "BTC to 1445"),
+                ("BTC to 1445 as long as 1500 caps", "BTC to 1445"),
+                ("BTC to 1445 provided that 1500 breaks", "BTC to 1445"),
+                ("BTC a 1445 a menos que aguante 1500", "BTC a 1445"),
+                ("BTC a 1445 siempre que pierda 1500", "BTC a 1445"),
+                ("BTC a 1445 en caso de perder 1500", "BTC a 1445"),
+                ("Una vez que BTC pierda 1500, va a 1445", "va a 1445"),
+                *((f"BTC: {v} 1400 and 1445 is next", "1445 is next") for v in ("break", "reclaim", "hold", "flip", "clear")),
+                *((f"BTC: {v} 1400 y vamos a 1445", "vamos a 1445") for v in ("rompe", "recupera", "aguanta"))):
+            self.assertEqual(self.codigos_en(texto, 1445, cita), ["CONDICIONAL"], texto)
+
+    def test_parecidas_a_condicionales_siguen_pasando(self):
+        for texto in ("BTC to 100k, follow me if you like charts", "BTC a 100k, sígueme si quieres más",
+                      "BTC to 100k even if nobody believes it", "Sí, BTC a 100k",
+                      "I hold BTC and 100k is next", "BTC did lose 80k and 100k is still my target",
+                      "BTC a 100k. Si te gusta, comparte", "If you missed it: BTC to 100k",
+                      "BTC se va a 100k si o si este mes", "Ahora si vamos a 100k con BTC",
+                      "$BTC rompe los 90k y va a 100k", "BTC to 100k, hold it and thank me later",
+                      "BTC target 100k this month, invalidated if 80k breaks", "BTC to 100k if not higher",
+                      "BTC to 100k if you ask me",
+                      "BTC target 100k, I'm out if we lose 80k", "BTC a 100k, a ver si llegamos este mes", "BTC to 100k, it's when, not if",
+                      "BTC to 100k this week, let me know if I'm wrong"):
+            self.assertEqual(self.codigos_en(texto, 100000, texto), [], texto)
+        # dicho también sin condición: la segunda mención basta
+        self.assertEqual(self.codigos_en("If 80k holds, BTC to 100k. I repeat: BTC to 100k", 100000, "BTC to 100k"), [])
+
+    def test_una_condicion_solo_alcanza_al_renglon_siguiente(self):
+        for texto in ("If ETH loses 1500\n1445 is next\nBTC to 100k this week",
+                      "If ETH loses 1500, 1445 is next\nBTC to 100k this week",
+                      "ETH to 1445 if 1500 breaks\nBTC to 100k this week"):
+            self.assertEqual(self.codigos_en(texto, 100000, "BTC to 100k this week", 7), [], texto)
+
+    def test_un_emoji_no_hace_revisar_todo_el_post(self):
+        self.assertEqual(self.codigos_en("⚠️BTC to 100k this week\nIf ETH loses 1500, short it", 100000,
+                                         "⚠BTC to 100k this week", 7), [])
+
+    def test_un_renglon_hostil_sin_precio_no_cuelga_las_reglas(self):
+        for c in ("si ", "if ", "once ", "in 2029 ", "30 days "):
+            texto = "BTC a 100k\n" + c * (24000 // len(c)) + ", x"
+            inicio = time.perf_counter()
+            self.codigos_en(texto, 100000, "BTC a 100k")
+            self.assertLess(time.perf_counter() - inicio, 1.5, c)
+
+    def test_supera_a_condicional_o_con_otro_anio_se_rechaza(self):
+        for texto, esperado in (("If ETH loses 3k, BTC beats ETH", ["CONDICIONAL"]),
+                                ("BTC beats ETH in 2029", ["PLAZO_NO_COINCIDE"]), ("BTC beats ETH", [])):
+            salida = extractor.SalidaLLM(predicciones=[extractor.PrediccionLLM(
+                token="BTC", tipo="supera_a", referencia="ETH", cita="BTC beats ETH")])
+            errores = extractor.validar(salida, texto, date(2026, 12, 28))[1]
+            self.assertEqual([m["codigo"] for m in errores], esperado, texto)
+
+    def test_la_valoracion_es_de_su_precio(self):
+        texto = "BTC above 45k is acceptable, 60k is my target"
+        self.assertEqual(self.codigos_en(texto, 45000, texto), ["VALORACION"])
+        self.assertEqual(self.codigos_en(texto, 60000, texto), [])
+        texto = "BTC will hit 45k is good, 45k is ideal"
+        self.assertEqual(self.codigos_en(texto, 45000, texto), ["VALORACION"])
+        texto = "ETH at 3k is good, BTC to 100k this month"
+        self.assertEqual(self.codigos_en(texto, 100000, texto), [])
+
+    def test_valoraciones_se_rechazan_y_pronosticos_no(self):
+        for texto, precio in (("$BTC closing the year above $45k is acceptable..", 45000),
+                              ("BTC above $49k would be better..", 49000),
+                              ("BTC above 45k next week is acceptable", 45000),
+                              ("BTC sobre 49k sería mejor", 49000)):
+            self.assertEqual(self.codigos_en(texto, precio, texto, 3), ["VALORACION"], texto)
+        for texto in ("BTC will hit 100k and that would be great", "BTC a 100k. La comunidad es genial",
+                      "BTC is looking good, 100k this week", "BTC is great, 100k this month"):
+            self.assertEqual(self.codigos_en(texto, 100000, "100k"), [], texto)
+
+    def test_el_anio_del_post_manda_sobre_el_plazo(self):
+        for texto, plazo, esperado in (
+                ("BTC: see you above $200,000 in 2029", None, ["PLAZO_NO_COINCIDE"]),
+                ("BTC: see you above $200,000 in 2029", 365, ["PLAZO_NO_COINCIDE"]),
+                ("BTC above $200,000 in 2027", None, ["PLAZO_NO_COINCIDE"]),
+                ("BTC above $200,000 in 2027", 2, ["PLAZO_NO_COINCIDE"]),
+                ("BTC above $200,000 in 2027", 365, ["PLAZO_NO_COINCIDE"]),  # vence a 368 días
+                ("BTC above $200,000 by December 31, 2029", None, ["PLAZO_NO_COINCIDE"]),
+                ("BTC sobre $200,000 en el 2029", None, ["PLAZO_NO_COINCIDE"]),
+                ("BTC above $200,000 in Q1 2027", None, ["PLAZO_NO_COINCIDE"]),
+                ("BTC above $200,000 in Q1 2027", 93, []),
+                ("BTC above $200,000 this week, 300k in 2029", 7, []),
+                ("BTC soporte en 2030, objetivo $200,000", None, []),
+                ("BTC targets $200,000 and 300k in 2029", None, ["PLAZO_NO_COINCIDE"]),
+                ("BTC targets 300k and $200,000 in 2029", None, ["PLAZO_NO_COINCIDE"]),
+                ("BTC $200,000 or 250k in 2029", None, ["PLAZO_NO_COINCIDE"]),
+                ("BTC to $200,000, 5 reasons, in 2029", None, ["PLAZO_NO_COINCIDE"]),
+                ("In 2029 BTC hits $200,000", None, ["PLAZO_NO_COINCIDE"]),
+                ("BTC to $200,000 by 2040", None, ["PLAZO_NO_COINCIDE"]),
+                ("BTC to $200,000 by EOY 2029", None, ["PLAZO_NO_COINCIDE"]),
+                ("BTC to $200,000 by 2027", None, ["PLAZO_NO_COINCIDE"]),
+                ("BTC to $200,000 by 2027", 3, []),
+                ("BTC to $200,000 before 2027", 200, ["PLAZO_NO_COINCIDE"]),
+                ("BTC to $200,000 before 2027", 3, []),
+                ("BTC above $200,000 in Q1 2027", 360, ["PLAZO_NO_COINCIDE"]),
+                ("BTC to $200,000 in March 2027", 93, []),
+                ("BTC to $200,000 in March 2027", 20, ["PLAZO_NO_COINCIDE"]),
+                ("BTC to $200,000, looks like March 2026 again", None, []),
+                ("December 28, 2026: BTC to $200,000", 7, []),
+                ("300k in 2029, but BTC $200,000 this week", 7, []),
+                ("In 2029 $BTC hits $200,000", None, ["PLAZO_NO_COINCIDE"]),
+                ("By 2029 BTC $200,000", None, ["PLAZO_NO_COINCIDE"]),
+                ("By 2029 $200,000 BTC", None, ["PLAZO_NO_COINCIDE"]),
+                ("My BTC target for 2029 is $200,000", None, ["PLAZO_NO_COINCIDE"]),
+                ("BTC in 2029 - $200,000", None, ["PLAZO_NO_COINCIDE"]),
+                ("BTC in 2029 – $200,000", None, ["PLAZO_NO_COINCIDE"]),
+                ("BTC to $200,000, double the high in 2021, by 2029", None, ["PLAZO_NO_COINCIDE"]),
+                ("BTC to $200,000 by December 31st, 2029", None, ["PLAZO_NO_COINCIDE"]),
+                ("BTC to $200,000 in H1 2027", 180, []),
+                ("BTC to $200,000 in H1 2027", 300, ["PLAZO_NO_COINCIDE"]),
+                ("28 de diciembre de 2026: BTC a $200,000", 7, []),
+                ("28 Dec 2026: BTC a $200,000", None, []),
+                ("28th December 2026: BTC a $200,000", None, []),
+                ("BTC to $200,000 in 30 days, 300k in 2029", 30, []),
+                ("BTC to $200,000 in 2 weeks, 300k in 2029", 14, []),
+                ("BTC a $200,000 en 30 días, 300k en 2029", 30, []),
+                ("BTC sobre $200,000 para diciembre de 2027", 360, []),
+                ("BTC above $200,000, best call since the low in 2022", None, []),
+                ("BTC above $200,000, up from support in 2030 usd", None, [])):
+            self.assertEqual(self.codigos_en(texto, 200000, "$200,000", plazo), esperado, (texto, plazo))
+        self.assertEqual(self.codigos_en("BTC hasta 2030", 2030, "BTC hasta 2030"), [])  # es el precio
+
+    def test_el_anio_en_curso_tambien_manda(self):
+        texto, enero = "BTC to 200k in 2027", date(2027, 1, 10)
+        for plazo, esperado in ((None, ["PLAZO_NO_COINCIDE"]), (365, ["PLAZO_NO_COINCIDE"]), (355, [])):
+            self.assertEqual(self.codigos_en(texto, 200000, texto, plazo, enero), esperado, plazo)
+        texto = "BTC to 200k, best since the low in 2027"
+        self.assertEqual(self.codigos_en(texto, 200000, texto, None, enero), [])
+
+    def test_condicional_se_quita_en_el_reintento(self):
+        self.insertar(post(1, "ETH to 4k. Lose 3k and 2,500 is next"))
+        buena = {"token": "ETH", "tipo": "precio_mayor", "referencia": 4000, "cita": "ETH to 4k"}
+        mala = {"token": "ETH", "tipo": "precio_menor", "referencia": 2500, "cita": "2,500 is next"}
+        extractor.extraer(self.con, self.modelo({"predicciones": [buena, mala]}, {"predicciones": [buena]}))
+        self.assertIn("CONDICIONAL", self.falso.vistos[1][-1][1])
+        self.assertEqual([p[2] for p in self.predicciones()], ["4000"])
+
+    def test_un_post_hostil_no_cuelga_las_reglas_de_frase(self):
+        for c in ("lose 1 ", "lose it ", "- ", "$", "$a ", "si ", "is ", "in ", "dec", ". ", "100k ", "100k. ", "-", ".", "9",
+                  "lose 1 and ", "in 2027 ", "if\n", "100k in 2027 ", "9k in 2027 ", "a\n",
+                  "if a\n", "45k is good ", "in 2027, 100k this week "):
+            texto = f"BTC a 100k {c * 4000}x"
+            for cita in ("BTC a 100k", "100k"):
+                inicio = time.perf_counter()
+                self.codigos_en(texto, 100000, cita)
+                self.assertLess(time.perf_counter() - inicio, 1.5, (c, cita))
+
     def test_5_campos_inventados_se_rechazan(self):
         self.insertar(post(1, "ETH a 4k"))
         mala = {"predicciones": [{"token": "ETH", "tipo": "precio_mayor", "referencia": 4000,
