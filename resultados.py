@@ -32,7 +32,7 @@ import json
 import sqlite3
 import sys
 import time
-from datetime import date, datetime, time as hora, timedelta, timezone
+from datetime import date, datetime, time as hora, timezone
 from pathlib import Path
 
 import requests

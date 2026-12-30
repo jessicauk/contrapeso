@@ -2,9 +2,8 @@ langgraph>=1.2.12
 langchain>=1.4.2
 langchain-openai>=1.6.5
 # contrapeso_m1.py envuelve LLM.call/acall para vigilar el gasto: revisa esa ruta antes de subir el límite
-crewai>=1.15.22,<1.16
+crewai>=1.15.56,<1.16
 python-dotenv>=1.2.3
-chromadb>=1.1.1
 requests>=2.31
 PyYAML>=6.0
 # extractor.py y contrapeso_m1.py usan la API de Pydantic 2 (ConfigDict, model_validate_json)

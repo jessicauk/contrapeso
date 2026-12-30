@@ -1,0 +1,53 @@
+name: Publicar versión
+
+# CD: Contrapeso corre en tu equipo, no en un servidor. Entregar es publicar una versión en GitHub.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publicar-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  seguridad:
+    permissions:
+      contents: read
+      security-events: write # lo pide CodeQL
+    uses: ./.github/workflows/seguridad.yml
+
+  publicar:
+    name: Publicar en GitHub Releases
+    needs: [ci, seguridad]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # crea la versión
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Comprobar que la etiqueta está en main y no se movió
+        run: |
+          revisado=$(git rev-parse HEAD)
+          git merge-base --is-ancestor "$revisado" origin/main || {
+            echo "::error::La etiqueta no apunta a un commit de main."
+            exit 1
+          }
+          # la última línea es el commit, también si la etiqueta es anotada (^{})
+          actual=$(git ls-remote origin "refs/tags/$GITHUB_REF_NAME" "refs/tags/$GITHUB_REF_NAME^{}" | tail -n 1 | cut -f 1)
+          if [ "$actual" != "$revisado" ]; then
+            echo "::error::La etiqueta cambió de commit durante las revisiones."
+            exit 1
+          fi
+      - name: Crear la versión
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"

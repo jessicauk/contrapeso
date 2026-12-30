@@ -479,7 +479,7 @@ def leer_precios() -> tuple[float, float]:
         try:
             v = float(crudo)
         except ValueError:
-            raise ConfigInvalida(f"Define {var} con el precio vigente en la consola de X.")
+            raise ConfigInvalida(f"Define {var} con el precio vigente en la consola de X.") from None
         if not math.isfinite(v) or v < 0:  # con nan el tope nunca se cumpliría
             raise ConfigInvalida(f"{var} debe ser un número mayor o igual a 0.")
         valores.append(v)
@@ -490,7 +490,7 @@ def leer_tope() -> float:
     try:
         tope = float(os.getenv("CONTRAPESO_TOPE_USD") or TOPE_PREDETERMINADO)
     except ValueError:
-        raise ConfigInvalida("CONTRAPESO_TOPE_USD debe ser un número.")
+        raise ConfigInvalida("CONTRAPESO_TOPE_USD debe ser un número.") from None
     if not math.isfinite(tope) or tope < 0:
         raise ConfigInvalida("CONTRAPESO_TOPE_USD debe ser un número mayor o igual a 0.")
     return tope
