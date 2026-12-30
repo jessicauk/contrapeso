@@ -40,6 +40,7 @@ LLM es gratis con Ollama y de pago con Kimi. Los topes están en
   agente, costos y topes, e integración con frameworks.
 - [Archivos generados](docs/archivos.md): qué escribe cada script y qué
   queda fuera de Git.
+- [Pendientes](docs/pendientes.md): cambios previstos para versiones futuras.
 
 ## Instalación
 
