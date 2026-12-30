@@ -132,8 +132,9 @@ class ExtractorTests(unittest.TestCase):
         self.assertEqual(self.falso.vistos, [])
 
     def test_sin_precio_no_corre_con_kimi(self):
-        with patch.dict(os.environ, {"EXTRACTOR_LLM_PROVIDER": "kimi", "MOONSHOT_API_KEY": "k"}):
-            with self.assertRaises(ValueError):
+        # sin el .env real, que puede definir los precios
+        with patch.dict(os.environ, {"EXTRACTOR_LLM_PROVIDER": "kimi", "MOONSHOT_API_KEY": "k"}, clear=True):
+            with self.assertRaisesRegex(ValueError, "EXTRACTOR_PRECIO_ENTRADA_USD_M"):
                 extractor.Modelo(llamar=ModeloFalso())
 
     def test_llamada_fallida_cuenta_contra_el_techo(self):
