@@ -1,0 +1,11 @@
+line-length = 120
+target-version = "py311"
+
+[lint]
+select = ["E", "F", "W", "B"]
+# E501: hay expresiones regulares y mensajes largos. E731/E741: lambdas y nombres cortos del estilo actual.
+# B007/B017: contador de reintentos sin usar y pruebas que aceptan cualquier error.
+ignore = ["E501", "E731", "E741", "B007", "B017"]
+
+[lint.per-file-ignores]
+"extractor.py" = ["F541"]  # INSTRUCCIONES: tocar el prompt obliga a subir VERSION

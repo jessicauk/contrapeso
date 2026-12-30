@@ -1,0 +1,4 @@
+# Avisos que pip-audit no bloquea porque aún no tienen versión corregida.
+# Un ID por línea (PYSEC-, CVE- o GHSA-), con un comentario encima: por qué no afecta a Contrapeso y la fecha.
+# Al publicarse una corrección, quita el ID y sube el mínimo en requirements.txt.
+# Hoy no hay ninguno.

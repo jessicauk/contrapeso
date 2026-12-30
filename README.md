@@ -243,7 +243,34 @@ aunque el proveedor cobre menos. Más detalles en
 ## Pruebas
 
 ```sh
-PYTHONPATH=. python -m unittest discover -s tests
+PYTHONPATH=. python -m unittest discover -s tests   # unitarias
+python -m unittest discover -s e2e                  # de punta a punta
 ```
 
-Las pruebas no llaman a X, Binance ni a ningún modelo.
+Las pruebas no llaman a X, Binance ni a ningún modelo. La de punta a punta
+corre `ingesta.py`, `extractor.py` y `resultados.py` en una carpeta temporal
+contra un servidor falso local; no cubre `contrapeso_m1.py`.
+
+## CI/CD
+
+Cada PR y cada cambio en `main` pasan por GitHub Actions:
+
+| Workflow | Qué revisa |
+|---|---|
+| `ci.yml` | Linter (ruff), pruebas unitarias en Python 3.11 y 3.13, y prueba de punta a punta |
+| `seguridad.yml` | Código (bandit y CodeQL), workflows (zizmor), dependencias (pip-audit), secretos (gitleaks) y archivos privados en Git; también corre cada lunes |
+| `publicar.yml` | Con una etiqueta `v*` de `main`, repite todo lo anterior y publica la versión en GitHub Releases |
+
+CodeQL publica sus hallazgos en la pestaña Security, pero por sí solo no
+bloquea un PR ni una versión.
+
+Las vulnerabilidades sin corrección disponible se aceptan una por una, con su
+motivo, en `.github/vulnerabilidades-aceptadas.txt`.
+
+Para revisar antes de subir:
+
+```sh
+pip install -r requirements-dev.txt
+ruff check .
+bandit -q -ll ./*.py
+```

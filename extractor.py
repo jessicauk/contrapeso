@@ -40,7 +40,7 @@ import sqlite3
 import sys
 import unicodedata
 from bisect import bisect_left, bisect_right
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -338,8 +338,9 @@ def sin_evento(con: sqlite3.Connection) -> list[str]:
     cubiertas = ingesta.claves_cubiertas(con, "extraccion", lambda d: [(d["tweet_id"], d["version"])])
     avisos = ingesta.sin_evento(con)
     for tabla in ("extracciones", "predicciones"):
-        avisos += ingesta.filas_sin_evento(
-            con, tabla, f"SELECT tweet_id, version FROM {tabla} ORDER BY tweet_id, version", cubiertas)
+        # los nombres de tabla son los dos de arriba, no una entrada externa
+        consulta = f"SELECT tweet_id, version FROM {tabla} ORDER BY tweet_id, version"  # nosec B608
+        avisos += ingesta.filas_sin_evento(con, tabla, consulta, cubiertas)
     return avisos
 
 

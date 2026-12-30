@@ -1,0 +1,5 @@
+# Herramientas de revisión, fijadas para que el CI no cambie solo. No hacen falta para usar Contrapeso.
+ruff==0.17.8
+bandit==1.9.4
+pip-audit==2.10.1
+zizmor==1.34.0
